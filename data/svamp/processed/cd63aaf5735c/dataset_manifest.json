@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "dataset": "svamp",
+    "hf_repo": "ChilleD/SVAMP"
+  },
+  "hash": "cd63aaf5735c",
+  "counts": {
+    "test": 300
+  }
+}

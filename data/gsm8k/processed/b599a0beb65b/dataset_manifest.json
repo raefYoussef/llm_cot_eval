@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "dataset": "gsm8k",
+    "hf_repo": "openai/gsm8k",
+    "split_seed": 42
+  },
+  "hash": "b599a0beb65b",
+  "counts": {
+    "train": 6726,
+    "dev": 747,
+    "test": 1319
+  },
+  "hists": {
+    "question_tokens": {
+      "0": 1,
+      "10": 116,
+      "20": 3733,
+      "40": 4514,
+      "80": 428
+    }
+  }
+}

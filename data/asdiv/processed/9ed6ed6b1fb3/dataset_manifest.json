@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "dataset": "asdiv",
+    "hf_repo": "EleutherAI/asdiv"
+  },
+  "hash": "9ed6ed6b1fb3",
+  "counts": {
+    "test": 2305
+  }
+}
