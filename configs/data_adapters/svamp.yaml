@@ -1,0 +1,19 @@
+question_priority:
+  - key: "question_concat"          # use as-is if present
+  - concat:
+      - "Body"
+      - "question"
+  - concat:
+      - "Body"
+      - "Question"
+  - key: "question"
+  - key: "Question"
+
+answer_keys: ["answer", "Answer", "Ans"]
+
+structured_math:
+  key: "Equation"                   # capture as formula_expr
+  target_field: "formula_expr"
+  source_label: "svamp:Equation"
+
+rationale_keys: []                  # none

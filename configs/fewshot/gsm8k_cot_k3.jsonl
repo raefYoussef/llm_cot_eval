@@ -1,0 +1,3 @@
+{"question": "If Alice has 3 apples and buys 2 more, how many?", "rationale": "Start with 3. Buying 2 adds up: 3+2=5.", "final": "5"}
+{"question": "A pen costs $3. 4 pens cost?", "rationale": "Each pen is $3. 4 pens cost 4*3=$12.", "final": "12"}
+{"question": "Tom read 6 pages Mon and 9 Tue. Total?", "rationale": "Add pages: 6+9=15.", "final": "15"}

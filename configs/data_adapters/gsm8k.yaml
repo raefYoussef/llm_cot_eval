@@ -1,0 +1,4 @@
+question_keys: ["question"]
+answer_keys: ["answer"]             # contains rationale + '#### final'
+rationale_from_answer: true         # split on last '####'
+structured_math: null

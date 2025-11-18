@@ -1,0 +1,37 @@
+base_model:
+  # "Qwen/Qwen2.5-7B" or "meta-llama/Meta-Llama-3.1-8B"
+  model_id: "Qwen/Qwen2.5-7B"
+  trust_remote_code: true
+  chat_template: "auto"   # use tokenizer.apply_chat_template
+  system_prompt: "You are a careful math tutor. Show working only when asked."
+  max_seq_len: 2048
+
+peft:
+  method: "qlora"         # {lora, qlora}
+  bits: 4                 # used if qlora
+  quant_type: "nf4"
+  double_quant: true
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: ["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"]
+  train_embeddings: false # keep embeddings frozen (no new tokens)
+  gradient_checkpointing: true
+  lr_head_multiplier: 1.0 # set >1.0 only if you unfreeze LM head
+
+templates:
+  input_user: "{question}"
+  user_cot_hint: "Please reason step by step before the answer."
+  target_da: "Final Answer: {final}"
+  target_cot: |-
+    {rationale}
+    EOR
+    Final Answer: {final}
+
+inference:
+  decoding:
+    strategy: "greedy"
+    temperature: 0.7
+    top_p: 0.92
+    max_new_tokens: 192
+    stop_sequences: ["EOR", "Final Answer:"]

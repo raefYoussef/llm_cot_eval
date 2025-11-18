@@ -1,0 +1,10 @@
+question_keys: ["question", "Question", "body"]
+
+answer_keys: ["answer", "Answer", "ans"]
+
+structured_math:
+  key: "formula"                    # capture as formula_expr
+  target_field: "formula_expr"
+  source_label: "asdiv:formula"
+
+rationale_keys: []                  # none

@@ -1,0 +1,42 @@
+experiment_id: "Bq_scot_steps_qlora_qwen"
+seed: 42
+
+base_model: { family: "qwen", model_id: "Qwen/Qwen2.5-7B", trust_remote_code: true, max_seq_len: 2048, use_chat_format: true, system_prompt: "You are a careful math tutor." }
+
+peft:
+  method: "qlora"            # only difference from B
+  bits: 4
+  quant_type: "nf4"
+  double_quant: true
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: ["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"]
+  gradient_checkpointing: true
+  train_embeddings: false
+
+data: { datasets: ["gsm8k"], eval_datasets: ["gsm8k"], splits: { train: "train", dev: "dev", test: "test" }, normalization: { number_norm: true }, parsing: { answer_anchor: "Final Answer:", fallback_patterns: ["(?m)^####\\s*(.+)$"] } }
+
+prompting:
+  style: "minimal"
+  assistant_prefix: "Final Answer:"
+  cot: { hint_text: "Please reason step by step before the answer.", fewshot_file: "configs/fewshot/gsm8k_cot_k3.jsonl", stop_sequences: ["EOR","Final Answer:"] }
+
+regime: { id: "scot", R_max: 128, lambda_r: 0.3, lambda_a: 0.7 }
+budget: { id: "matched_steps", max_steps: 100000 }
+
+train:  # same as B
+  batch_size: 64
+  grad_accum: 1
+  grad_clip: 1.0
+  amp: true
+  optimizer: { name: "adamw", lr: 2.0e-4, betas: [0.9,0.95], eps: 1.0e-8, weight_decay: 0.1 }
+  schedule: { name: "cosine", warmup_steps: 500 }
+  eval_every_steps: 1000
+  save_every_steps: 5000
+  keep_last_k: 3
+
+inference: { decoding: { strategy: "greedy", temperature: 0.7, top_p: 0.92, max_new_tokens: 192, stop_sequences: ["EOR","Final Answer:"] }, self_consistency: { enabled: false, n_samples: 1 } }
+metrics: { compute: { em: true, ppl: true, ece: true, conf_acc_corr: true, efficiency: { tokens_per_answer: true, latency_ms: true } } }
+logging: { tensorboard: true, csv: true, wandb: { enabled: true, mode: "offline", project: "cot-vs-da", run_name_template: "{experiment_id}-seed{seed}" } }
+outputs: { write: { metrics_json: true, predictions_tsv: true, rationales_jsonl: true, config_frozen_yaml: true } }

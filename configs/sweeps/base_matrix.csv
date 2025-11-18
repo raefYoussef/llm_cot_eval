@@ -1,0 +1,9 @@
+experiment_id,config_path
+A_da_steps_qwen,configs/experiment/A_da_steps_qwen.yaml
+B_scot_steps_qwen,configs/experiment/B_scot_steps_qwen.yaml
+C_da_tokens_qwen,configs/experiment/C_da_tokens_qwen.yaml
+D_scot_tokens_qwen,configs/experiment/D_scot_tokens_qwen.yaml
+F0_da_prompt_hint_steps_qwen,configs/experiment/F0_da_prompt_hint_steps_qwen.yaml
+F3_da_prompt_fewshot_steps_qwen,configs/experiment/F3_da_prompt_fewshot_steps_qwen.yaml
+F3T_da_prompt_fewshot_tokens_qwen,configs/experiment/F3T_da_prompt_fewshot_tokens_qwen.yaml
+Bq_scot_steps_qlora_qwen,configs/experiment/Bq_scot_steps_qlora_qwen.yaml

@@ -1,0 +1,219 @@
+# cotxp/train/train.py
+from __future__ import annotations
+import os
+import json
+import glob
+import random
+import argparse
+
+from cotxp.configs.config import *
+from cotxp.models.peft_loader import load_tokenizer, load_base_model, apply_lora
+from cotxp.datasets.processed_jsonl_dataset import ProcessedJsonlDataset
+from cotxp.datasets.concat_jsonl_dataset import ConcatJsonlDataset
+from cotxp.datasets.collate import SimpleDataCollator
+from cotxp.train.callbacks import KeepLastKCallback, DevEMCallback
+
+import torch
+import numpy as np
+from transformers import Trainer, TrainingArguments
+
+# -------------------------
+# Helpers
+# -------------------------
+
+
+def set_seeds(seed: int, deterministic: bool) -> None:
+    """
+    ### Function: set_seeds
+    Seed Python, NumPy, and PyTorch.
+    """
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    if deterministic:
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
+
+def _latest_processed_split(data_root: str, dataset: str, split: str) -> str:
+    """
+    ### Function: _latest_processed_split
+    Pick the newest processed/<hash>/<split>.jsonl path.
+    """
+    pat = os.path.join(data_root, dataset, "processed", "*", f"{split}.jsonl")
+    cands = glob.glob(pat)
+    if not cands:
+        raise FileNotFoundError(
+            f"No processed split found: {pat}. Run cotxp.util.preprocess first."
+        )
+    cands.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return cands[0]
+
+
+def _load_dev_rows(path: str, limit: int | None = None):
+    """
+    ### Function: _load_dev_rows
+    Load JSONL rows for DevEMCallback (id/question/final_norm).
+    """
+    rows = []
+    with open(path, "r", encoding="utf-8") as f:
+        for i, line in enumerate(f):
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            rows.append(
+                {
+                    "id": r.get("id"),
+                    "question": r["question"],
+                    "final_norm": r["final_norm"],
+                    "final": r.get("final", ""),
+                }
+            )
+            if limit and len(rows) >= limit:
+                break
+    return rows
+
+
+# -------------------------
+# Main
+# -------------------------
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", required=True, help="Path to YAML config")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    compute = cfg.get("compute", {})
+    set_env(cfg)
+    set_seeds(cfg.get("seed", 0), compute.get("torch_deterministic", False))
+    run_dir = make_run_dir(cfg)
+
+    # Save frozen config + manifest scaffold
+    cfg_hash = config_hash(cfg)
+    write_frozen_config(run_dir, cfg)
+    manifest = {
+        "experiment_id": cfg["experiment_id"],
+        "seed": cfg["seed"],
+        "config_hash": cfg_hash,
+        "run_dir": run_dir,
+    }
+    json.dump(manifest, open(os.path.join(run_dir, "manifest.json"), "w"), indent=2)
+
+    # Tokenizer / Model (LoRA/QLoRA)
+    bm = cfg["base_model"]
+    pe = cfg["peft"]
+    tok = load_tokenizer(bm["model_id"])
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+    devices = compute.get("devices", None)
+    device_map = resolve_device_map(devices)
+    model = load_base_model(bm["model_id"], pe["method"], device_map=device_map)
+    print("hf_device_map:", getattr(model, "hf_device_map", None))
+
+    # optional: gradient checkpointing + freeze embeddings
+    if pe.get("gradient_checkpointing", False):
+        model.gradient_checkpointing_enable()
+    if not pe.get("train_embeddings", False):
+        if hasattr(model, "get_input_embeddings"):
+            model.get_input_embeddings().weight.requires_grad_(False)
+
+    model = apply_lora(
+        model,
+        r=pe.get("r", 16),
+        alpha=pe.get("alpha", 32),
+        dropout=pe.get("dropout", 0.05),
+        target_modules=pe.get("target_modules", None),
+    )
+    model.print_trainable_parameters()
+
+    # Datasets
+    pr = cfg["paths"]
+    ds_cfg = cfg["data"]
+    regime = cfg["regime"]["id"]
+    R_max = cfg.get("regime", {}).get("R_max", 128 if regime != "da" else 0)
+    max_len = bm.get("max_seq_len", 2048)
+    sys_prompt = bm.get("system_prompt", "You are a careful math tutor.")
+    train_parts, dev_parts = [], []
+    for name in ds_cfg["datasets"]:
+        tr_path = _latest_processed_split(
+            pr["data_root"], name, ds_cfg["splits"]["train"]
+        )
+        train_parts.append(
+            ProcessedJsonlDataset(tr_path, tok, sys_prompt, regime, R_max, max_len)
+        )
+    for name in ds_cfg["eval_datasets"]:
+        dv_path = _latest_processed_split(
+            pr["data_root"], name, ds_cfg["splits"]["dev"]
+        )
+        dev_parts.append(
+            ProcessedJsonlDataset(dv_path, tok, sys_prompt, regime, R_max, max_len)
+        )
+    train_ds = (
+        ConcatJsonlDataset(train_parts) if len(train_parts) > 1 else train_parts[0]
+    )
+    dev_ds = ConcatJsonlDataset(dev_parts) if len(dev_parts) > 1 else dev_parts[0]
+
+    # Trainer
+    tr = cfg["train"]
+    sch = tr["schedule"]
+    opt = tr["optimizer"]
+    report_to = []
+    if cfg.get("logging", {}).get("tensorboard", False):
+        report_to.append("tensorboard")
+
+    args_tr = TrainingArguments(
+        output_dir=run_dir,
+        per_device_train_batch_size=tr["batch_size"],
+        gradient_accumulation_steps=tr["grad_accum"],
+        learning_rate=opt["lr"],
+        weight_decay=opt.get("weight_decay", 0.0),
+        warmup_steps=sch.get("warmup_steps", 0),
+        num_train_epochs=1e9,  # we'll use max_steps instead
+        max_steps=cfg["budget"]["max_steps"],
+        logging_steps=max(5, tr["eval_every_steps"] // 10),
+        save_steps=tr["save_every_steps"],
+        eval_strategy="steps",
+        eval_steps=tr["eval_every_steps"],
+        lr_scheduler_type="cosine",
+        bf16=tr.get("amp", True),
+        dataloader_pin_memory=True,
+        report_to=report_to,
+        gradient_checkpointing=pe.get("gradient_checkpointing", False),
+        fp16=False,
+    )
+
+    trainer = Trainer(
+        model=model,
+        args=args_tr,
+        data_collator=SimpleDataCollator(tok),
+        train_dataset=train_ds,
+        eval_dataset=dev_ds,
+    )
+
+    # Callbacks: keep-last-k + dev EM (greedy, minimal)
+    k = tr.get("keep_last_k", 3)
+    trainer.add_callback(KeepLastKCallback(keep_last_k=k))
+
+    # Dev EM callback reads raw rows (for exact EM via parsing)
+    # limit to 1000 rows to keep eval snappy; adjust if you prefer full dev
+    dev_raw_path = _latest_processed_split(
+        pr["data_root"], ds_cfg["eval_datasets"][0], ds_cfg["splits"]["dev"]
+    )
+    dev_rows = _load_dev_rows(dev_raw_path, limit=None)
+    dec = cfg.get("inference", {}).get(
+        "decoding", {"strategy": "greedy", "max_new_tokens": 192}
+    )
+    trainer.add_callback(DevEMCallback(dev_rows, tok, sys_prompt, dec, run_dir))
+
+    # Train
+    trainer.train()
+    trainer.save_model(run_dir)
+    print(f"[OK] Finished. Run dir: {run_dir}")
+
+
+if __name__ == "__main__":
+    main()
