@@ -1,14 +1,22 @@
 experiment_id: "B_scot_steps_qwen"
 seed: 42
 
-compute: { device: "cuda", num_gpus: 1, torch_deterministic: true }
-paths: { data_root: "data", hf_cache: "~/.cache/huggingface", run_root: "runs" }
+compute:
+  devices: [0]      # use only A6000
+  # devices: "cpu"  # to force CPU
+  # devices: "auto" # let HF auto-shard among visible GPUs (not recommended unless model-parallel is intentional)
+  torch_deterministic: true
+
+paths: 
+  data_root: "data"
+  hf_cache: "~/.cache/huggingface"
+  run_root: "runs"
 
 base_model:
   family: "qwen"
   model_id: "Qwen/Qwen2.5-7B"
   trust_remote_code: true
-  max_seq_len: 2048
+  max_seq_len: 1024
   use_chat_format: true
   system_prompt: "You are a careful math tutor."
 
@@ -25,7 +33,8 @@ data:
   datasets: ["gsm8k"]
   eval_datasets: ["gsm8k"]
   splits: { train: "train", dev: "dev", test: "test" }
-  normalization: { number_norm: true }
+  normalization: 
+    number_norm: true
   parsing:
     answer_anchor: "Final Answer:"
     fallback_patterns: ["(?m)^####\\s*(.+)$"]
@@ -39,22 +48,31 @@ prompting:
     stop_sequences: ["EOR","Final Answer:"]
 
 regime:
-  id: "scot"                   # Supervised CoT finetune:
-  R_max: 128                   # train-time rationale cap (truncate if longer)
-  lambda_r: 0.3                # used if you switch to scot_weighted
+  id: "scot"                    # Supervised CoT finetune:
+  R_max: 96                     # train-time rationale cap (truncate if longer)
+  lambda_r: 0.3                 # used for scot_weighted
   lambda_a: 0.7
 
-budget: { id: "matched_steps", max_steps: 100000 }
+budget: 
+  id: "matched_steps"
+  max_steps: 500 
 
 train:
-  batch_size: 64
-  grad_accum: 1
+  batch_size: 1
+  grad_accum: 32
   grad_clip: 1.0
   amp: true
-  optimizer: { name: "adamw", lr: 2.0e-4, betas: [0.9,0.95], eps: 1.0e-8, weight_decay: 0.1 }
-  schedule: { name: "cosine", warmup_steps: 500 }
-  eval_every_steps: 1000
-  save_every_steps: 5000
+  optimizer:
+    name: "adamw"
+    lr: 1.0e-4
+    betas: [0.9, 0.95]
+    eps: 1.0e-8
+    weight_decay: 0.01
+  schedule: 
+    name: "cosine"
+    warmup_steps: 50
+  eval_every_steps: 10
+  save_every_steps: 10
   keep_last_k: 3
 
 inference:
@@ -64,20 +82,32 @@ inference:
     top_p: 0.92
     max_new_tokens: 192
     stop_sequences: ["EOR","Final Answer:"]
-  self_consistency: { enabled: false, n_samples: 1 }
+  self_consistency: 
+    enabled: false
+    n_samples: 1
 
 metrics:
   compute:
-    em: true
+    em: false
     ppl: true
     ece: true
     conf_acc_corr: true
-    efficiency: { tokens_per_answer: true, latency_ms: true }
+    efficiency: 
+      tokens_per_answer: true
+      latency_ms: true
 
 logging:
   tensorboard: true
   csv: true
-  wandb: { enabled: true, mode: "offline", project: "cot-vs-da", run_name_template: "{experiment_id}-seed{seed}" }
+  wandb: 
+    enabled: true
+    mode: "offline"
+    project: "cot-vs-da"
+    run_name_template: "{experiment_id}-seed{seed}"
 
 outputs:
-  write: { metrics_json: true, predictions_tsv: true, rationales_jsonl: true, config_frozen_yaml: true }
+  write: 
+    metrics_json: true
+    predictions_tsv: true
+    rationales_jsonl: true
+    config_frozen_yaml: true

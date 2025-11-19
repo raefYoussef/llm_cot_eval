@@ -17,6 +17,9 @@ import torch
 import numpy as np
 from transformers import Trainer, TrainingArguments
 
+torch.backends.cuda.matmul.allow_tf32 = True
+
+
 # -------------------------
 # Helpers
 # -------------------------
@@ -112,7 +115,6 @@ def main():
     devices = compute.get("devices", None)
     device_map = resolve_device_map(devices)
     model = load_base_model(bm["model_id"], pe["method"], device_map=device_map)
-    print("hf_device_map:", getattr(model, "hf_device_map", None))
 
     # optional: gradient checkpointing + freeze embeddings
     if pe.get("gradient_checkpointing", False):
@@ -169,21 +171,37 @@ def main():
         output_dir=run_dir,
         per_device_train_batch_size=tr["batch_size"],
         gradient_accumulation_steps=tr["grad_accum"],
+        max_grad_norm=tr.get("grad_clip", 1.0),
         learning_rate=opt["lr"],
         weight_decay=opt.get("weight_decay", 0.0),
         warmup_steps=sch.get("warmup_steps", 0),
-        num_train_epochs=1e9,  # we'll use max_steps instead
+        num_train_epochs=1e9,  # use max_steps instead
         max_steps=cfg["budget"]["max_steps"],
-        logging_steps=max(5, tr["eval_every_steps"] // 10),
+        logging_steps=max(5, tr["eval_every_steps"]),
         save_steps=tr["save_every_steps"],
         eval_strategy="steps",
         eval_steps=tr["eval_every_steps"],
         lr_scheduler_type="cosine",
-        bf16=tr.get("amp", True),
         dataloader_pin_memory=True,
         report_to=report_to,
         gradient_checkpointing=pe.get("gradient_checkpointing", False),
-        fp16=False,
+        dataloader_num_workers=0,
+        group_by_length=True, # Reduce padding waste
+        
+        # Precision: fp16 on RTX A6000; TF32 for speed
+        fp16=True,
+        bf16=False,
+        torch_compile=False,                       
+        tf32=True,                     
+        
+        # Eval
+        prediction_loss_only=True,
+        per_device_eval_batch_size=4,
+        eval_accumulation_steps=8,
+        metric_for_best_model="eval_loss",
+        greater_is_better=False,
+        load_best_model_at_end=True,
+        save_total_limit=tr.get("keep_last_k", 3),
     )
 
     trainer = Trainer(
@@ -194,24 +212,38 @@ def main():
         eval_dataset=dev_ds,
     )
 
-    # Callbacks: keep-last-k + dev EM (greedy, minimal)
-    k = tr.get("keep_last_k", 3)
-    trainer.add_callback(KeepLastKCallback(keep_last_k=k))
+    # # Callbacks: keep-last-k + dev EM (greedy, minimal)
+    # k = tr.get("keep_last_k", 3)
+    # trainer.add_callback(KeepLastKCallback(keep_last_k=k))
 
     # Dev EM callback reads raw rows (for exact EM via parsing)
-    # limit to 1000 rows to keep eval snappy; adjust if you prefer full dev
-    dev_raw_path = _latest_processed_split(
-        pr["data_root"], ds_cfg["eval_datasets"][0], ds_cfg["splits"]["dev"]
-    )
-    dev_rows = _load_dev_rows(dev_raw_path, limit=None)
-    dec = cfg.get("inference", {}).get(
-        "decoding", {"strategy": "greedy", "max_new_tokens": 192}
-    )
-    trainer.add_callback(DevEMCallback(dev_rows, tok, sys_prompt, dec, run_dir))
+    if cfg.get("metrics", {}).get("compute", {}).get("em", False):
+        dev_raw_path = _latest_processed_split(
+            pr["data_root"], ds_cfg["eval_datasets"][0], ds_cfg["splits"]["dev"]
+        )
+        dev_rows = _load_dev_rows(dev_raw_path, limit=400) 
+        dec = {"strategy": "greedy", "max_new_tokens": 32}
+        trainer.add_callback(DevEMCallback(dev_rows, tok, sys_prompt, dec, run_dir))
 
     # Train
     trainer.train()
     trainer.save_model(run_dir)
+
+    # Handle best checkpoint    
+    print("Best checkpoint:", trainer.state.best_model_checkpoint)
+    print("Best metric:", trainer.state.best_metric)
+
+    # make a handy symlink/folder copy
+    best_ckpt = trainer.state.best_model_checkpoint
+    if best_ckpt:
+        dst = os.path.join(args_tr.output_dir, "best")
+        try:
+            if os.path.islink(dst) or os.path.exists(dst):
+                os.remove(dst)
+            os.symlink(best_ckpt, dst, target_is_directory=True)
+        except Exception:
+            pass  # symlinks may need sudo on some filesystems
+        
     print(f"[OK] Finished. Run dir: {run_dir}")
 
 
