@@ -129,24 +129,49 @@ def answers_match(pred_norm: str, gold_norm: str) -> bool:
 
 def parse_final_from_output(text: str) -> Tuple[str, str]:
     """
-    ### Function: parse_final_from_output
-    Priority: 'Final Answer:' -> last '####' -> last number.
+    Priority:
+      1) After (case-insensitive) 'Final Answer' on the same line or next non-empty line
+      2) After the last '####' line that has content
+      3) Fallback: last number in the text
+    Returns (raw_span, normalized_span). Empty strings if nothing found.
     """
     t = text.strip()
-    anchor = "final answer:"
-    i = t.lower().find(anchor)
-    if i != -1:
-        span = t[i + len(anchor) :].splitlines()[0].strip()
-        return span, normalize_answer_text(span)
+    tl = t.lower()
+
+    # Handle 'Final Answer' 
+    anchor_re = re.compile(r"final\s*answer\s*:?\s*", flags=re.I)
+    m = anchor_re.search(t)
+    if m:
+        tail = t[m.end():]
+        # same-line content up to newline
+        first_line_end = tail.find("\n")
+        same_line = (tail if first_line_end == -1 else tail[:first_line_end]).strip()
+        if same_line:
+            span = same_line
+            return span, normalize_answer_text(span)
+        # otherwise, scan following non-empty lines
+        lines = [ln.strip() for ln in tail.splitlines()]
+        for ln in lines:
+            if ln:
+                span = ln
+                return span, normalize_answer_text(span)
+        # if absolutely nothing after anchor, continue to other heuristics
+
+    # Handle last '#### <answer>' line with content
     lines = [ln.strip() for ln in t.splitlines() if ln.strip()]
     for ln in reversed(lines):
-        if ln.startswith("####"):
-            span = ln[4:].strip()
-            return span, normalize_answer_text(span)
-    m = list(_NUM.finditer(t))
-    if m:
-        span = m[-1].group(0).replace(",", "")
+        if ln.lstrip().startswith("####"):
+            span = ln.lstrip()[4:].strip()
+            if span:
+                return span, normalize_answer_text(span)
+            # if '####' with no content, keep searching
+
+    # Fallback: last number in the whole text
+    mnums = list(_NUM.finditer(t))
+    if mnums:
+        span = mnums[-1].group(0).replace(",", "")
         return span, normalize_answer_text(span)
+
     return "", ""
 
 

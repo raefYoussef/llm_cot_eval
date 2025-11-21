@@ -2,12 +2,10 @@ experiment_id: "B_scot_steps_qwen"
 seed: 42
 
 compute:
-  devices: [0]      # use only A6000
-  # devices: "cpu"  # to force CPU
-  # devices: "auto" # let HF auto-shard among visible GPUs (not recommended unless model-parallel is intentional)
+  devices: [0]
   torch_deterministic: true
 
-paths: 
+paths:
   data_root: "data"
   hf_cache: "~/.cache/huggingface"
   run_root: "runs"
@@ -32,15 +30,18 @@ peft:
 data:
   datasets: ["gsm8k"]
   eval_datasets: ["gsm8k"]
-  splits: { train: "train", dev: "dev", test: "test" }
-  normalization: 
+  splits:
+    train: "train"
+    dev: "dev"
+    test: "test"
+  normalization:
     number_norm: true
   parsing:
     answer_anchor: "Final Answer:"
     fallback_patterns: ["(?m)^####\\s*(.+)$"]
 
 prompting:
-  style: "minimal"             # inference stays minimal for fairness vs A
+  style: "minimal"              # inference stays minimal for fairness vs A
   assistant_prefix: "Final Answer:"
   cot:
     hint_text: "Please reason step by step before the answer."
@@ -48,14 +49,14 @@ prompting:
     stop_sequences: ["EOR","Final Answer:"]
 
 regime:
-  id: "scot"                    # Supervised CoT finetune:
-  R_max: 96                     # train-time rationale cap (truncate if longer)
-  lambda_r: 0.3                 # used for scot_weighted
+  id: "scot"        # Supervised CoT finetune:
+  R_max: 96         # train-time rationale cap (truncate if longer)
+  lambda_r: 0.3     # used for scot_weighted
   lambda_a: 0.7
 
-budget: 
-  id: "matched_steps"
-  max_steps: 500 
+budget:
+  id: "steps"
+  max_steps: 500
 
 train:
   batch_size: 1
@@ -68,7 +69,7 @@ train:
     betas: [0.9, 0.95]
     eps: 1.0e-8
     weight_decay: 0.01
-  schedule: 
+  schedule:
     name: "cosine"
     warmup_steps: 50
   eval_every_steps: 10
@@ -78,11 +79,9 @@ train:
 inference:
   decoding:
     strategy: "greedy"
-    temperature: 0.7
-    top_p: 0.92
     max_new_tokens: 192
     stop_sequences: ["EOR","Final Answer:"]
-  self_consistency: 
+  self_consistency:
     enabled: false
     n_samples: 1
 
@@ -92,21 +91,21 @@ metrics:
     ppl: true
     ece: true
     conf_acc_corr: true
-    efficiency: 
+    efficiency:
       tokens_per_answer: true
       latency_ms: true
 
 logging:
   tensorboard: true
   csv: true
-  wandb: 
+  wandb:
     enabled: true
     mode: "offline"
     project: "cot-vs-da"
     run_name_template: "{experiment_id}-seed{seed}"
 
 outputs:
-  write: 
+  write:
     metrics_json: true
     predictions_tsv: true
     rationales_jsonl: true

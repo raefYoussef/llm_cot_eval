@@ -2,6 +2,7 @@
 from __future__ import annotations
 import os, json
 from typing import List, Dict, Any
+import time
 
 from transformers import (
     TrainerCallback,
@@ -10,7 +11,7 @@ from transformers import (
     TrainingArguments,
 )
 
-from cotxp.evaluate.eval import generate_answers, em_from_outputs
+from cotxp.evaluate.inference import generate_answers, em_from_outputs
 
 
 class KeepLastKCallback(TrainerCallback):
@@ -94,3 +95,54 @@ class DevEMCallback(TrainerCallback):
         else:
             data = {"evals": [metric]}
         json.dump(data, open(path, "w"), indent=2)
+
+class TokenBudgetCallback(TrainerCallback):
+    def __init__(self, target_tokens: int, log_every_batches: int = 50):
+        self.target = int(target_tokens)
+        self.log_every = int(log_every_batches)
+        self.seen_tokens = 0
+        self.seen_examples = 0
+        self.t0: Optional[float] = None
+
+    def on_train_begin(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs):
+        self.t0 = time.time()
+        self.seen_tokens = 0
+        self.seen_examples = 0
+
+    def on_train_batch_end(self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs):
+        # kwargs should include inputs/outputs
+        inputs = kwargs.get("inputs")
+        if inputs is not None:
+            attn = inputs.get("attention_mask")
+            if attn is not None:
+                # count non-pad tokens in this microbatch
+                self.seen_tokens += int(attn.sum().item())
+            else:
+                # fallback: assume all tokens count
+                ids = inputs.get("input_ids")
+                if ids is not None:
+                    self.seen_tokens += int(ids.numel())
+            ids = inputs.get("input_ids")
+            if ids is not None:
+                self.seen_examples += int(ids.size(0))
+
+        # periodic logging (tokens, tokens/sec)
+        if self.log_every and state.global_step % self.log_every == 0 and self.t0 is not None:
+            dt = max(1e-6, time.time() - self.t0)
+            toks_per_sec = self.seen_tokens / dt
+            # use trainer's logging mechanism
+            if hasattr(self, "trainer"):
+                self.trainer.log({
+                    "seen_tokens": self.seen_tokens,
+                    "tokens_per_sec": toks_per_sec,
+                    "tokens_per_step": self.seen_tokens / max(1, state.global_step),
+                })
+
+        # stop when budget reached
+        if self.seen_tokens >= self.target:
+            control.should_training_stop = True
+            control.should_epoch_stop = True
+
+    # capture trainer handle so we can call self.trainer.log(...)
+    def on_init_end(self, args, state, control, **kwargs):
+        self.trainer = kwargs.get("trainer", None)

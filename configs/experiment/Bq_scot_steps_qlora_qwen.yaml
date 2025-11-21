@@ -23,7 +23,7 @@ prompting:
   cot: { hint_text: "Please reason step by step before the answer.", fewshot_file: "configs/fewshot/gsm8k_cot_k3.jsonl", stop_sequences: ["EOR","Final Answer:"] }
 
 regime: { id: "scot", R_max: 128, lambda_r: 0.3, lambda_a: 0.7 }
-budget: { id: "matched_steps", max_steps: 100000 }
+budget: { id: "steps", max_steps: 100000 }
 
 train:  # same as B
   batch_size: 64

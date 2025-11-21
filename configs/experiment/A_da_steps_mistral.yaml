@@ -30,7 +30,7 @@ peft:
 
 data:
   datasets: ["gsm8k"]     # main training set
-  eval_datasets: ["gsm8k"]  # add ["svamp","asdiv"] later if desired
+  eval_datasets: ["gsm8k"] 
   splits: { train: "train", dev: "dev", test: "test" }
   normalization:
     number_norm: true
@@ -50,7 +50,7 @@ regime:
   id: "da"                   # DA finetune target = "Final Answer: {final}"
 
 budget:
-  id: "matched_steps"
+  id: "steps"
   max_steps: 100000
 
 train:

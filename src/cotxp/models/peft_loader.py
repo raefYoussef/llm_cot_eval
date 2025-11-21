@@ -16,18 +16,18 @@ TARGET_MODULES = [
 ]
 
 
-def load_tokenizer(model_id: str):
+def load_tokenizer(model_id: str, cache_dir=None, local_only: bool = False):
     """
     ### Function: load_tokenizer
     Load tokenizer and ensure pad_token == eos_token if missing.
     """
-    tok = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+    tok = AutoTokenizer.from_pretrained(model_id, cache_dir=cache_dir, local_files_only=local_only, trust_remote_code=True)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     return tok
 
 
-def load_base_model(model_id: str, method: str, device_map="auto", torch_dtype=None):
+def load_base_model(model_id: str, method: str, device_map="auto", torch_dtype=None, cache_dir=None, local_only: bool = False,):
     torch_dtype = torch_dtype or (torch.bfloat16 if torch.cuda.is_available() else torch.float32)
 
     if method.lower() == "qlora":
@@ -46,7 +46,7 @@ def load_base_model(model_id: str, method: str, device_map="auto", torch_dtype=N
         )
         return prepare_model_for_kbit_training(model)
 
-    common = dict(trust_remote_code=True, device_map=device_map, low_cpu_mem_usage=True)
+    common = dict(trust_remote_code=True, device_map=device_map, low_cpu_mem_usage=True, cache_dir=cache_dir, local_files_only=local_only)
     try:
         return AutoModelForCausalLM.from_pretrained(model_id, dtype=torch_dtype, **common)
     except TypeError:  # older transformers

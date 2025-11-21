@@ -36,7 +36,8 @@ def apply_chat_prompt(
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_content},
     ]
-    if hasattr(tok, "apply_chat_template"):
+    # only call if a template is actually set
+    if getattr(tok, "chat_template", None):
         return tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
     return f"System: {system_prompt}\nUser: {user_content}\nAssistant: "
 

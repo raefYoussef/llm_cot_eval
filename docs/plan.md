@@ -188,7 +188,7 @@ loss = (loss_tokens * weights).sum() / (weights>0).sum()
 mode: {DA|sCoT|sCoT_weighted}
 λ_r: 0.3
 λ_a: 0.7
-train_budget: {matched_steps|matched_tokens}
+train_budget: {steps|matched_tokens}
 self_consistency: {n: 1}
 model: {d_model:384, n_layer:6, n_head:6, max_seq_len:512}
 opt: {lr:3e-4, wd:0.1, warmup_steps:500, total_steps:XX}

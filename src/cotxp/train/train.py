@@ -5,17 +5,20 @@ import json
 import glob
 import random
 import argparse
+import math
+
+import torch
+from torch.utils.data import DataLoader
+import numpy as np
+from transformers import Trainer, TrainingArguments
 
 from cotxp.configs.config import *
+from cotxp.utils.data_paths import latest_processed_split
 from cotxp.models.peft_loader import load_tokenizer, load_base_model, apply_lora
 from cotxp.datasets.processed_jsonl_dataset import ProcessedJsonlDataset
 from cotxp.datasets.concat_jsonl_dataset import ConcatJsonlDataset
 from cotxp.datasets.collate import SimpleDataCollator
-from cotxp.train.callbacks import KeepLastKCallback, DevEMCallback
-
-import torch
-import numpy as np
-from transformers import Trainer, TrainingArguments
+from cotxp.train.callbacks import KeepLastKCallback, DevEMCallback, TokenBudgetCallback
 
 torch.backends.cuda.matmul.allow_tf32 = True
 
@@ -38,21 +41,6 @@ def set_seeds(seed: int, deterministic: bool) -> None:
     if deterministic:
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
-
-
-def _latest_processed_split(data_root: str, dataset: str, split: str) -> str:
-    """
-    ### Function: _latest_processed_split
-    Pick the newest processed/<hash>/<split>.jsonl path.
-    """
-    pat = os.path.join(data_root, dataset, "processed", "*", f"{split}.jsonl")
-    cands = glob.glob(pat)
-    if not cands:
-        raise FileNotFoundError(
-            f"No processed split found: {pat}. Run cotxp.util.preprocess first."
-        )
-    cands.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-    return cands[0]
 
 
 def _load_dev_rows(path: str, limit: int | None = None):
@@ -78,6 +66,17 @@ def _load_dev_rows(path: str, limit: int | None = None):
                 break
     return rows
 
+def estimate_tokens_per_step(dataset, collator, batch_size: int, grad_accum: int, samples: int = 8) -> int:
+    dl = DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=0, collate_fn=collator)
+    total_tokens, batches = 0, 0
+    for batch in dl:
+        attn = batch.get("attention_mask")
+        total_tokens += int(attn.sum().item()) if attn is not None else int(batch["input_ids"].numel())
+        batches += 1
+        if batches >= samples:
+            break
+    avg_tokens_per_micro = total_tokens / max(1, batches)
+    return int(avg_tokens_per_micro * grad_accum)
 
 # -------------------------
 # Main
@@ -132,6 +131,7 @@ def main():
     )
     model.print_trainable_parameters()
 
+
     # Datasets
     pr = cfg["paths"]
     ds_cfg = cfg["data"]
@@ -141,14 +141,14 @@ def main():
     sys_prompt = bm.get("system_prompt", "You are a careful math tutor.")
     train_parts, dev_parts = [], []
     for name in ds_cfg["datasets"]:
-        tr_path = _latest_processed_split(
+        tr_path = latest_processed_split(
             pr["data_root"], name, ds_cfg["splits"]["train"]
         )
         train_parts.append(
             ProcessedJsonlDataset(tr_path, tok, sys_prompt, regime, R_max, max_len)
         )
     for name in ds_cfg["eval_datasets"]:
-        dv_path = _latest_processed_split(
+        dv_path = latest_processed_split(
             pr["data_root"], name, ds_cfg["splits"]["dev"]
         )
         dev_parts.append(
@@ -159,6 +159,8 @@ def main():
     )
     dev_ds = ConcatJsonlDataset(dev_parts) if len(dev_parts) > 1 else dev_parts[0]
 
+    collator = SimpleDataCollator(tok)
+    
     # Trainer
     tr = cfg["train"]
     sch = tr["schedule"]
@@ -166,6 +168,17 @@ def main():
     report_to = []
     if cfg.get("logging", {}).get("tensorboard", False):
         report_to.append("tensorboard")
+
+    budget = cfg["budget"]
+    mode = budget.get("id", "steps")
+    
+    if mode in ("tokens", "both"):
+        toks_per_step = estimate_tokens_per_step(train_ds, collator, cfg["train"]["batch_size"], cfg["train"]["grad_accum"], samples=8)
+        est_steps = max(1, math.ceil(budget["target_train_tokens"] / max(1, toks_per_step)))
+        # Use the estimate for a clean tqdm; token callback will enforce the exact stop.
+        max_steps = est_steps
+    else:
+        max_steps = cfg["budget"]["max_steps"]
 
     args_tr = TrainingArguments(
         output_dir=run_dir,
@@ -175,8 +188,8 @@ def main():
         learning_rate=opt["lr"],
         weight_decay=opt.get("weight_decay", 0.0),
         warmup_steps=sch.get("warmup_steps", 0),
-        num_train_epochs=1e9,  # use max_steps instead
-        max_steps=cfg["budget"]["max_steps"],
+        num_train_epochs=1e9,  # use max_steps or max_tokens instead
+        max_steps=max_steps,
         logging_steps=max(5, tr["eval_every_steps"]),
         save_steps=tr["save_every_steps"],
         eval_strategy="steps",
@@ -207,18 +220,26 @@ def main():
     trainer = Trainer(
         model=model,
         args=args_tr,
-        data_collator=SimpleDataCollator(tok),
+        data_collator=collator,
         train_dataset=train_ds,
         eval_dataset=dev_ds,
     )
 
-    # # Callbacks: keep-last-k + dev EM (greedy, minimal)
+    # Callbacks
+    # Token based budget
+    if mode in ("tokens", "both") and budget.get("target_train_tokens"):
+        trainer.add_callback(TokenBudgetCallback(
+            target_tokens=int(budget["target_train_tokens"]),
+            log_every_batches=int(tr.get("log_every_batches", 50)),
+        ))
+    
+    # # keep-last-k + dev EM (greedy, minimal)
     # k = tr.get("keep_last_k", 3)
     # trainer.add_callback(KeepLastKCallback(keep_last_k=k))
 
     # Dev EM callback reads raw rows (for exact EM via parsing)
     if cfg.get("metrics", {}).get("compute", {}).get("em", False):
-        dev_raw_path = _latest_processed_split(
+        dev_raw_path = latest_processed_split(
             pr["data_root"], ds_cfg["eval_datasets"][0], ds_cfg["splits"]["dev"]
         )
         dev_rows = _load_dev_rows(dev_raw_path, limit=400) 

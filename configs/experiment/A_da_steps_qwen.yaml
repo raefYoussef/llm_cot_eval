@@ -2,9 +2,7 @@ experiment_id: "A_da_steps_qwen"
 seed: 42
 
 compute:
-  devices: [0]      # use only A6000
-  # devices: "cpu"  # to force CPU
-  # devices: "auto" # let HF auto-shard among visible GPUs (not recommended unless model-parallel is intentional)
+  devices: [0]
   torch_deterministic: true
 
 paths:
@@ -16,7 +14,7 @@ base_model:
   family: "qwen"
   model_id: "Qwen/Qwen2.5-7B"
   trust_remote_code: true
-  max_seq_len: 2048
+  max_seq_len: 1024
   use_chat_format: true
   system_prompt: "You are a careful math tutor."
 
@@ -30,9 +28,12 @@ peft:
   train_embeddings: false
 
 data:
-  datasets: ["gsm8k"]     # main training set
-  eval_datasets: ["gsm8k"]  # add ["svamp","asdiv"] later if desired
-  splits: { train: "train", dev: "dev", test: "test" }
+  datasets: ["gsm8k"]
+  eval_datasets: ["gsm8k"]
+  splits:
+    train: "train"
+    dev: "dev"
+    test: "test"
   normalization:
     number_norm: true
   parsing:
@@ -45,13 +46,13 @@ prompting:
   cot:
     hint_text: "Please reason step by step before the answer."
     fewshot_file: "configs/fewshot/gsm8k_cot_k3.jsonl"
-    stop_sequences: ["EOR","Final Answer:"]
+    stop_sequences: ["Final Answer:"]
 
 regime:
   id: "da"                   # DA finetune target = "Final Answer: {final}"
 
 budget:
-  id: "matched_steps"
+  id: "steps"
   max_steps: 500
 
 train:
@@ -75,10 +76,8 @@ train:
 inference:
   decoding:
     strategy: "greedy"
-    temperature: 0.7
-    top_p: 0.92
-    max_new_tokens: 192
-    stop_sequences: ["EOR","Final Answer:"]
+    max_new_tokens: 32
+    stop_sequences: ["Final Answer:"]
   self_consistency:
     enabled: false
     n_samples: 1
