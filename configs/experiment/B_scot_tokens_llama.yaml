@@ -1,4 +1,4 @@
-experiment_id: "scot_tokens_llama"
+experiment_id: "B_scot_tokens_llama"
 seed: 42
 
 compute:

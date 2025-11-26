@@ -1,4 +1,4 @@
-experiment_id: "scot_weighted_tokens_mistral"
+experiment_id: "scotw_tokens_qwen"
 seed: 42
 
 compute:
@@ -11,8 +11,8 @@ paths:
   run_root: "runs"
 
 base_model:
-  family: "mistral"
-  model_id: "mistralai/Mistral-7B-Instruct-v0.3"
+  family: "qwen"
+  model_id: "Qwen/Qwen2.5-7B"
   trust_remote_code: true
   max_seq_len: 2048
   use_chat_format: true

@@ -1,6 +1,11 @@
 # cotxp/eval/evaluate.py
 from __future__ import annotations
-import os, json, time, math, argparse, datetime
+import os
+import json
+import time
+import math
+import argparse
+import datetime
 from typing import Dict, Any, Optional, List, Tuple
 
 import torch
@@ -19,6 +24,7 @@ from cotxp.utils.checkpoints import pick_run_and_adapter_dir
 from cotxp.data.normalize import parse_final_from_output, answers_match
 from cotxp.templates.prompting import build_user_text, apply_chat_prompt
 
+
 # -------------------------
 # Helpers
 # -------------------------
@@ -26,23 +32,53 @@ from cotxp.templates.prompting import build_user_text, apply_chat_prompt
 def _now_tag() -> str:
     return datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
 
+
 def _ensure_dir(p: str) -> str:
-    os.makedirs(p, exist_ok=True); return p
+    os.makedirs(p, exist_ok=True)
+    return p
+
 
 def _build_dataset(cfg: Dict[str, Any], tok, split: str):
+    """
+    ### Function: _build_dataset
+    Build a ProcessedJsonlDataset (or concat) for the given split.
+    """
     pr, ds = cfg["paths"], cfg["data"]
     regime = cfg["regime"]["id"]
     R_max = cfg["regime"].get("R_max", 0 if regime == "da" else 128)
     max_len = cfg["base_model"].get("max_seq_len", 2048)
     sys_prompt = cfg["base_model"].get("system_prompt", "You are a careful math tutor.")
+    answer_anchor = cfg["prompting"]["assistant_prefix"].strip() or "Final Answer:"
     parts = []
     names = ds["eval_datasets"] if split != "train" else ds["datasets"]
     for name in names:
         p = _latest_processed_split(pr["data_root"], name, ds["splits"][split])
-        parts.append(ProcessedJsonlDataset(p, tok, sys_prompt, regime, R_max, max_len))
+        parts.append(
+            ProcessedJsonlDataset(
+                p,
+                tok,
+                system_prompt=sys_prompt,
+                regime=regime,
+                R_max=R_max,
+                max_seq_len=max_len,
+                answer_anchor=answer_anchor,
+            )
+        )
     return ConcatJsonlDataset(parts) if len(parts) > 1 else parts[0]
 
-def load_model_and_tokenizer(cfg: Dict[str, Any], run_or_ckpt: str, device_map={"": 0}):
+
+def load_model_and_tokenizer(
+    cfg: Dict[str, Any],
+    run_or_ckpt: str,
+    device_map: Dict[str, int] | None = None,
+):
+    """
+    ### Function: load_model_and_tokenizer
+    Load tokenizer, base model, and attach PEFT adapter from a run or checkpoint.
+    """
+    if device_map is None:
+        device_map = {"": 0}
+
     bm, pe = cfg["base_model"], cfg["peft"]
 
     tok = load_tokenizer(bm["model_id"])
@@ -69,14 +105,31 @@ def load_model_and_tokenizer(cfg: Dict[str, Any], run_or_ckpt: str, device_map={
     model.eval()
     return model, tok
 
-def evaluate_loss_only(cfg: Dict[str, Any], model, tok, split: str,
-                       limit: Optional[int] = None, batch_size: int = 1) -> Dict[str, Any]:
+
+def evaluate_loss_only(
+    cfg: Dict[str, Any],
+    model,
+    tok,
+    split: str,
+    limit: Optional[int] = None,
+    batch_size: int = 1,
+) -> Dict[str, Any]:
+    """
+    ### Function: evaluate_loss_only
+    Compute average LM loss + perplexity on a split.
+    """
     ds = _build_dataset(cfg, tok, split)
     if limit:
         ds = Subset(ds, list(range(min(limit, len(ds)))))
     collator = SimpleDataCollator(tok)
-    dl = DataLoader(ds, batch_size=batch_size, shuffle=False, num_workers=0,
-                    pin_memory=False, collate_fn=collator)
+    dl = DataLoader(
+        ds,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=0,
+        pin_memory=False,
+        collate_fn=collator,
+    )
 
     device = next(model.parameters()).device
     n, loss_sum = 0, 0.0
@@ -99,70 +152,151 @@ def evaluate_loss_only(cfg: Dict[str, Any], model, tok, split: str,
         "samples_per_sec": n / dt if dt > 0 else 0.0,
     }
 
-# ---- Answer confidence helpers ----
+
+# ---- Answer confidence + calibration helpers ----
 
 def _find_subsequence(hay: List[int], needle: List[int]) -> int:
-    if not needle: return -1
-    n = len(needle); m = len(hay)
+    """
+    ### Function: _find_subsequence
+    Return first index where needle appears in hay, or -1.
+    """
+    if not needle:
+        return -1
+    n = len(needle)
+    m = len(hay)
     for i in range(m - n + 1):
-        if hay[i:i+n] == needle:
+        if hay[i : i + n] == needle:
             return i
     return -1
 
-def _token_logprobs_from_scores(scores: List[torch.Tensor], gen_ids_new: List[int]) -> List[float]:
-    # scores[t]: (batch=1, vocab); take greedy token logprob at step t
-    out = []
+
+def _token_logprobs_from_scores(
+    scores: List[torch.Tensor], gen_ids_new: List[int]
+) -> List[float]:
+    """
+    ### Function: _token_logprobs_from_scores
+    Given generation scores and chosen ids, return per-step logprobs.
+    """
+    out: List[float] = []
     for t, logits in enumerate(scores):
-        # logits shape: (1, V)
+        # logits shape: (1, V); gen_ids_new[t] is the chosen token at step t
         lp = torch.log_softmax(logits[0], dim=-1)
         out.append(float(lp[gen_ids_new[t]].detach().cpu()))
     return out
+
+
+def _compute_ece(
+    confs: List[float],
+    correct: List[bool],
+    num_bins: int = 10,
+) -> Dict[str, Any]:
+    """
+    ### Function: _compute_ece
+    Compute Expected Calibration Error from per-example confidence and correctness.
+    """
+    if not confs:
+        return {"ece": None, "num_bins": num_bins, "bins": []}
+
+    # Clamp to [0,1]
+    confs = [max(0.0, min(1.0, float(c))) for c in confs]
+    correct = [1.0 if bool(c) else 0.0 for c in correct]
+
+    total = len(confs)
+    ece = 0.0
+    bins: List[Dict[str, Any]] = []
+    edges = [i / num_bins for i in range(num_bins + 1)]
+
+    for b in range(num_bins):
+        lo, hi = edges[b], edges[b + 1]
+        idx = [
+            i
+            for i, c in enumerate(confs)
+            if (c >= lo and (c < hi or (b == num_bins - 1 and c <= hi)))
+        ]
+        if not idx:
+            continue
+        bin_confs = [confs[i] for i in idx]
+        bin_corr = [correct[i] for i in idx]
+        mean_conf = sum(bin_confs) / len(bin_confs)
+        acc = sum(bin_corr) / len(bin_corr)
+        frac = len(idx) / total
+        ece += frac * abs(acc - mean_conf)
+        bins.append(
+            {
+                "lo": lo,
+                "hi": hi,
+                "mean_conf": mean_conf,
+                "acc": acc,
+                "frac": frac,
+                "count": len(idx),
+            }
+        )
+
+    return {"ece": float(ece), "num_bins": num_bins, "bins": bins}
+
 
 # -------------------------
 # EM eval with confidence, truncation, latency
 # -------------------------
 
-def evaluate_em(cfg: Dict[str, Any], model, tok, split: str,
-                limit: Optional[int] = None,
-                max_new_tokens: Optional[int] = None,
-                style_override: Optional[str] = None,
-                fewshot_file_override: Optional[str] = None,
-                save_dir: Optional[str] = None) -> Dict[str, Any]:
-
+def evaluate_em(
+    cfg: Dict[str, Any],
+    model,
+    tok,
+    split: str,
+    limit: Optional[int] = None,
+    max_new_tokens: Optional[int] = None,
+    style_override: Optional[str] = None,
+    fewshot_file_override: Optional[str] = None,
+    save_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    ### Function: evaluate_em
+    Run EM-style evaluation with decoding, latency & calibration stats.
+    """
     regime = cfg["regime"]["id"]
     R_max = cfg["regime"].get("R_max", 0 if regime == "da" else 128)
     prompting = cfg.get("prompting", {})
     style = style_override or prompting.get("style", "minimal")
-    fewshot_file = fewshot_file_override or prompting.get("cot", {}).get("fewshot_file")
-    sys_prompt = cfg["base_model"].get("system_prompt", "You are a careful math tutor.")
+    fewshot_file = (
+        fewshot_file_override or prompting.get("cot", {}).get("fewshot_file")
+    )
+    sys_prompt = cfg["base_model"].get(
+        "system_prompt", "You are a careful math tutor."
+    )
 
+    # answer anchor (used both in prompting + confidence extraction)
+    answer_anchor = prompting.get("assistant_prefix", "Final Answer:").strip() or "Final Answer:"
+
+    # Few-shot exemplars if requested
     fewshots = None
     if style == "cot_fewshot" and fewshot_file and os.path.isfile(fewshot_file):
         fewshots = []
         with open(fewshot_file, "r", encoding="utf-8") as f:
             for line in f:
-                if not line.strip(): 
+                if not line.strip():
                     continue
                 fewshots.append(json.loads(line))
 
-    # load raw rows for split
+    # Load raw rows for split
     pr, ds = cfg["paths"], cfg["data"]
-    p = _latest_processed_split(pr["data_root"], ds["eval_datasets"][0], ds["splits"][split])
+    p = _latest_processed_split(
+        pr["data_root"], ds["eval_datasets"][0], ds["splits"][split]
+    )
     rows: List[Dict[str, Any]] = []
     with open(p, "r", encoding="utf-8") as f:
         for line in f:
-            if not line.strip(): 
+            if not line.strip():
                 continue
             rows.append(json.loads(line))
-            if limit and len(rows) >= limit: 
+            if limit and len(rows) >= limit:
                 break
 
-    # decode budget
+    # Decode budget
     default_cap = (R_max + 32) if regime != "da" else 32
     cap = int(max_new_tokens or default_cap)
 
-    # anchor tokens for answer span
-    answer_anchor = cfg["prompting"]["assistant_prefix"].strip() or "Final Answer:"
+    # Anchor tokens for answer span
     fa_ids = tok(answer_anchor, add_special_tokens=False).input_ids
     eos_ids = [tok.eos_token_id] if tok.eos_token_id is not None else []
 
@@ -172,11 +306,13 @@ def evaluate_em(cfg: Dict[str, Any], model, tok, split: str,
     truncations = 0
     tokens_in_sum, tokens_out_sum, lat_sum = 0, 0, 0
     conf_vals: List[float] = []
+    conf_correct: List[bool] = []
 
     preds_out: List[Dict[str, Any]] = []
     t0 = time.time()
 
     for r in tqdm(rows, desc=f"EM[{split}]", unit="ex"):
+        # Build user text (minimal / cot_hint / cot_fewshot) and wrap as chat
         user_text = build_user_text(r["question"], style, fewshots, answer_anchor)
         prompt = apply_chat_prompt(tok, sys_prompt, user_text)
         enc = tok(prompt, return_tensors="pt").to(device)
@@ -204,61 +340,72 @@ def evaluate_em(cfg: Dict[str, Any], model, tok, split: str,
             span, pred_norm = "", ""
 
         gold_norm = r.get("final_norm", "")
-        is_ok = bool(pred_norm and gold_norm and answers_match(pred_norm, gold_norm))
-        ok += int(is_ok); total += 1
+        is_ok = bool(
+            pred_norm and gold_norm and answers_match(pred_norm, gold_norm)
+        )
+        ok += int(is_ok)
+        total += 1
 
-        # lengths & truncation detection
+        # Lengths & truncation detection
         in_len = enc["input_ids"].shape[1]
         out_len = seq.shape[0] - in_len
         tokens_in_sum += in_len
         tokens_out_sum += out_len
-        lat = int((t2 - t1) * 1000); lat_sum += lat
+        lat = int((t2 - t1) * 1000)
+        lat_sum += lat
 
-        # truncation: hit the cap and didn't end with EOS and no "Final Answer:" found at end
         saw_eos = any(tid in eos_ids for tid in seq[in_len:].tolist())
         truncated = (out_len >= cap) and not saw_eos
         truncations += int(truncated)
 
-        # answer confidence (mean token log-prob over answer tokens after "Final Answer:")
-        ans_conf = None
+        # Answer confidence (mean token prob over answer tokens after anchor)
+        ans_conf: Optional[float] = None
         gen_new = seq[in_len:].tolist()
-        # locate anchor in generated tail
         anchor_pos = _find_subsequence(gen_new, fa_ids)
         if anchor_pos != -1 and out.scores:
-            # convert scores to per-step logprobs
             logps = _token_logprobs_from_scores(out.scores, gen_new)
             start = anchor_pos + len(fa_ids)
-            # stop at EOS if present else till end (clip safe)
             eos_rel = None
             for j, tid in enumerate(gen_new):
                 if tid in eos_ids:
                     eos_rel = j
                     break
             end = eos_rel if eos_rel is not None else len(gen_new)
-            # avoid empty slice; cap to reasonable tail
             if end > start:
                 sl = logps[start:end]
                 ans_conf = math.exp(sum(sl) / len(sl))
 
-        preds_out.append({
-            "id": r.get("id"),
-            "dataset": r.get("dataset", "unknown"),
-            "question": r["question"],
-            "gold": r.get("final", ""),
-            "gold_norm": gold_norm,
-            "pred_text": text,
-            "pred_span": span,
-            "pred_norm": pred_norm,
-            "correct": bool(is_ok),
-            "tokens_in": int(in_len),
-            "tokens_out": int(out_len),
-            "latency_ms": lat,
-            "truncated": bool(truncated),
-            "answer_confidence": ans_conf,
-        })
+        if ans_conf is not None:
+            conf_vals.append(ans_conf)
+            conf_correct.append(is_ok)
+
+        preds_out.append(
+            {
+                "id": r.get("id"),
+                "dataset": r.get("dataset", "unknown"),
+                "question": r["question"],
+                "gold": r.get("final", ""),
+                "gold_norm": gold_norm,
+                "pred_text": text,
+                "pred_span": span,
+                "pred_norm": pred_norm,
+                "correct": bool(is_ok),
+                "tokens_in": int(in_len),
+                "tokens_out": int(out_len),
+                "latency_ms": lat,
+                "truncated": bool(truncated),
+                "answer_confidence": ans_conf,
+            }
+        )
 
     dt = time.time() - t0
     n = max(1, len(preds_out))
+    calib = (
+        _compute_ece(conf_vals, conf_correct, num_bins=10)
+        if conf_vals
+        else {"ece": None, "num_bins": 10, "bins": []}
+    )
+
     metrics = {
         "split": split,
         "count": total,
@@ -271,32 +418,39 @@ def evaluate_em(cfg: Dict[str, Any], model, tok, split: str,
         "decode_max_new_tokens": cap,
         "style": style,
         "answer_conf_stats": {
-            "mean": float(sum(c for c in conf_vals) / len(conf_vals)) if conf_vals else None
+            "mean": float(sum(conf_vals) / len(conf_vals)) if conf_vals else None
         },
         "efficiency": {
             "em_per_1k_gen_tokens": (ok / max(1, tokens_out_sum)) * 1000.0
-        }
+        },
+        "calibration": calib,
     }
 
     if save_dir:
         _ensure_dir(save_dir)
-        with open(os.path.join(save_dir, "predictions.jsonl"), "w", encoding="utf-8") as w:
+        # always write predictions; metrics.json will be written by main()
+        with open(
+            os.path.join(save_dir, "predictions.jsonl"),
+            "w",
+            encoding="utf-8",
+        ) as w:
             for row in preds_out:
                 w.write(json.dumps(row, ensure_ascii=False) + "\n")
-        with open(os.path.join(save_dir, "metrics.json"), "w") as w:
-            json.dump(metrics, w, indent=2)
 
     return metrics
+
 
 # -------------------------
 # CLI
 # -------------------------
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--run", required=True, help="Run root or a checkpoint dir")
-    ap.add_argument("--split", default="test", choices=["train","dev","test"])
+    ap.add_argument(
+        "--split", default="test", choices=["train", "dev", "test"]
+    )
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--loss-only", action="store_true")
     ap.add_argument("--em", action="store_true")
@@ -312,29 +466,40 @@ def main():
 
     tag = args.out_tag or _now_tag()
     out_dir = _ensure_dir(os.path.join(args.run, "eval", f"{args.split}-{tag}"))
-    summary = {
+    summary: Dict[str, Any] = {
         "config_hash": config_hash(cfg),
         "run": args.run,
         "split": args.split,
     }
 
     if args.loss_only:
-        m = evaluate_loss_only(cfg, model, tok, args.split, limit=args.limit, batch_size=1)
+        m = evaluate_loss_only(
+            cfg, model, tok, args.split, limit=args.limit, batch_size=1
+        )
         summary["loss_eval"] = m
         with open(os.path.join(out_dir, "metrics.json"), "w") as w:
             json.dump(summary, w, indent=2)
 
     if args.em:
         m2 = evaluate_em(
-            cfg, model, tok, args.split, limit=args.limit,
-            max_new_tokens=args.max_new, style_override=args.style,
-            fewshot_file_override=args.fewshot_file, save_dir=out_dir
+            cfg,
+            model,
+            tok,
+            args.split,
+            limit=args.limit,
+            max_new_tokens=args.max_new,
+            style_override=args.style,
+            fewshot_file_override=args.fewshot_file,
+            save_dir=out_dir,
         )
+        # record eval tag for downstream analysis
+        m2["eval_tag"] = args.out_tag or m2.get("style")
         summary["em_eval"] = m2
         with open(os.path.join(out_dir, "metrics.json"), "w") as w:
             json.dump(summary, w, indent=2)
 
     print(f"[ok] wrote: {out_dir}")
+
 
 if __name__ == "__main__":
     main()

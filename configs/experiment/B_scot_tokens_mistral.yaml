@@ -1,4 +1,4 @@
-experiment_id: "scot_tokens_mistral"
+experiment_id: "B_scot_tokens_mistral"
 seed: 42
 
 compute:

@@ -1,4 +1,4 @@
-experiment_id: "scot_tokens_qwen"
+experiment_id: "B_scot_tokens_qwen"
 seed: 42
 
 compute:
