@@ -3,9 +3,15 @@ from __future__ import annotations
 from typing import List, Dict
 from transformers import PreTrainedTokenizerBase
 
+# callers can override with config["data"]["parsing"]["answer_anchor"]
+DEFAULT_ANSWER_ANCHOR = "Final Answer:"
+
 
 def build_user_text(
-    question: str, style: str, fewshots: List[Dict[str, str]] | None
+    question: str,
+    style: str,
+    fewshots: List[Dict[str, str]] | None,
+    answer_anchor: str = DEFAULT_ANSWER_ANCHOR,
 ) -> str:
     """
     ### Function: build_user_text
@@ -18,7 +24,12 @@ def build_user_text(
         return q + "\n\nPlease reason step by step before the answer."
     if style == "cot_fewshot" and fewshots:
         shots = [
-            f"Q: {s['question'].strip()}\n{s.get('rationale','').strip()}\nEOR\nFinal Answer: {s['final'].strip()}"
+            (
+                f"Q: {s['question'].strip()}\n"
+                f"{s.get('rationale','').strip()}\n"
+                f"EOR\n"
+                f"{answer_anchor} {s['final'].strip()}"
+            )
             for s in fewshots
         ]
         return "\n\n".join(shots) + f"\n\nQ: {q}"
@@ -42,12 +53,18 @@ def apply_chat_prompt(
     return f"System: {system_prompt}\nUser: {user_content}\nAssistant: "
 
 
-def build_assistant_target(regime: str, rationale: str, final: str, R_max: int) -> str:
+def build_assistant_target(
+    regime: str,
+    rationale: str,
+    final: str,
+    R_max: int,
+    answer_anchor: str = DEFAULT_ANSWER_ANCHOR,
+) -> str:
     """
     ### Function: build_assistant_target
-    DA -> 'Final Answer'; sCoT -> rationale[:R_max] + EOR + Final Answer.
+    DA -> answer_anchor + final; sCoT -> rationale[:R_max] + EOR + answer_anchor + final.
     """
-    fa = f"Final Answer: {final.strip()}"
+    fa = f"{answer_anchor} {final.strip()}"
     if regime == "da":
         return fa
     words = (rationale or "").strip().split()
@@ -55,6 +72,7 @@ def build_assistant_target(regime: str, rationale: str, final: str, R_max: int) 
         words = words[-R_max:]
     rat = " ".join(words).strip()
     return (rat + "\n" if rat else "") + "EOR\n" + fa
+
 
 
 if __name__ == "__main__":

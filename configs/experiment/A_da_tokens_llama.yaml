@@ -1,9 +1,8 @@
-experiment_id: "A_da_steps_qwen"
+experiment_id: "da_tokens_llama"
 seed: 42
 
 compute:
-  device: "cuda"
-  num_gpus: 1
+  devices: [0]
   torch_deterministic: true
 
 paths:
@@ -12,8 +11,8 @@ paths:
   run_root: "runs"
 
 base_model:
-  family: "mistral"
-  model_id: "mistralai/Mistral-7B-Instruct-v0.3"
+  family: "llama"
+  model_id: "meta-llama/Meta-Llama-3.1-8B"
   trust_remote_code: true
   max_seq_len: 2048
   use_chat_format: true
@@ -29,9 +28,12 @@ peft:
   train_embeddings: false
 
 data:
-  datasets: ["gsm8k"]     # main training set
-  eval_datasets: ["gsm8k"] 
-  splits: { train: "train", dev: "dev", test: "test" }
+  datasets: ["gsm8k"]
+  eval_datasets: ["gsm8k"]
+  splits:
+    train: "train"
+    dev: "dev"
+    test: "test"
   normalization:
     number_norm: true
   parsing:
@@ -39,52 +41,54 @@ data:
     fallback_patterns: ["(?m)^####\\s*(.+)$"]
 
 prompting:
-  style: "minimal"           # {minimal|cot_hint|cot_fewshot}
+  style: "minimal"
   assistant_prefix: "Final Answer:"
   cot:
     hint_text: "Please reason step by step before the answer."
     fewshot_file: "configs/fewshot/gsm8k_cot_k3.jsonl"
-    stop_sequences: ["EOR","Final Answer:"]
+    stop_sequences: ["Final Answer:"]
 
 regime:
-  id: "da"                   # DA finetune target = "Final Answer: {final}"
+  id: "da"
 
 budget:
-  id: "steps"
-  max_steps: 100000
+  id: "tokens"
+  target_train_tokens: 2_000_000   # count of non-pad tokens to process
 
 train:
-  batch_size: 64
+  batch_size: 32
   grad_accum: 1
   grad_clip: 1.0
-  amp: true
+  loss:
+    use_segment_weights: false
+    rationale_weight: 0.0     # e.g. only direct answer
+    answer_weight: 1.0       # keep final answers full weight
   optimizer:
     name: "adamw"
-    lr: 2.0e-4
+    lr: 1.0e-4
     betas: [0.9, 0.95]
     eps: 1.0e-8
-    weight_decay: 0.1
+    weight_decay: 0.01
   schedule:
     name: "cosine"
-    warmup_steps: 500
-  eval_every_steps: 1000
-  save_every_steps: 5000
+    warmup_ratio: 0.05
+  eval_every_steps: 10
+  save_every_steps: 10
+  log_every_batches: 50
   keep_last_k: 3
 
 inference:
   decoding:
     strategy: "greedy"
-    temperature: 0.7
-    top_p: 0.92
-    max_new_tokens: 192
-    stop_sequences: ["EOR","Final Answer:"]
+    max_new_tokens: 32
+    stop_sequences: ["Final Answer:"]
   self_consistency:
     enabled: false
     n_samples: 1
 
 metrics:
   compute:
-    em: true
+    em: false
     ppl: true
     ece: true
     conf_acc_corr: true

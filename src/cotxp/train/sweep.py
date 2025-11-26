@@ -76,6 +76,7 @@ def main():
     env = os.environ.copy()
     if args.gpu is not None:
         env["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
+        
     # recommended stability defaults
     env.setdefault("TOKENIZERS_PARALLELISM", "false")
     env.setdefault("WANDB_MODE", "offline")

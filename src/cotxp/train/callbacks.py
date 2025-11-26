@@ -146,3 +146,50 @@ class TokenBudgetCallback(TrainerCallback):
     # capture trainer handle so we can call self.trainer.log(...)
     def on_init_end(self, args, state, control, **kwargs):
         self.trainer = kwargs.get("trainer", None)
+        
+class LossFileLoggerCallback(TrainerCallback):
+    """
+    ### Class: LossFileLoggerCallback
+    Append train/eval metrics to a JSONL file for later analysis.
+    """
+
+    def __init__(self, path: str):
+        self.path = path
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self._fh = open(self.path, "a", encoding="utf-8")
+
+    def _write(self, record: dict) -> None:
+        self._fh.write(json.dumps(record) + "\n")
+        self._fh.flush()
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if not logs:
+            return
+        rec = {
+            "step": state.global_step,
+            "epoch": float(state.epoch or 0.0),
+            "split": "train",
+        }
+        rec.update(
+            {k: float(v) for k, v in logs.items()
+             if isinstance(v, (int, float))}
+        )
+        self._write(rec)
+
+    def on_evaluate(self, args, state, control, metrics=None, **kwargs):
+        if not metrics:
+            return
+        rec = {
+            "step": state.global_step,
+            "epoch": float(state.epoch or 0.0),
+            "split": "eval",
+        }
+        rec.update(
+            {k: float(v) for k, v in metrics.items()
+             if isinstance(v, (int, float))}
+        )
+        self._write(rec)
+
+    def on_train_end(self, args, state, control, **kwargs):
+        if not self._fh.closed:
+            self._fh.close()

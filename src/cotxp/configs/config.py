@@ -45,8 +45,9 @@ def make_run_dir(cfg: Dict[str, Any]) -> str:
     run_root = cfg["paths"]["run_root"]
     exp = cfg["experiment_id"]
     seed = cfg.get("seed", 0)
-    ts = time.strftime("%Y%m%d-%H%M%S")
-    run_dir = os.path.join(run_root, f"{exp}_seed{seed}_{ts}")
+    # ts = time.strftime("%Y%m%d-%H%M%S")
+    # run_dir = os.path.join(run_root, f"{exp}_seed{seed}_{ts}")
+    run_dir = os.path.join(run_root, f"{exp}_seed_{seed}")
     os.makedirs(run_dir, exist_ok=True)
     return run_dir
 

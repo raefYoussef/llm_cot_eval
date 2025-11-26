@@ -1,4 +1,4 @@
-experiment_id: "D_scot_tokens_llama"
+experiment_id: "scot_tokens_llama"
 seed: 42
 
 compute:
@@ -14,7 +14,7 @@ base_model:
   family: "llama"
   model_id: "meta-llama/Meta-Llama-3.1-8B"
   trust_remote_code: true
-  max_seq_len: 1024
+  max_seq_len: 2048
   use_chat_format: true
   system_prompt: "You are a careful math tutor."
 
@@ -51,18 +51,19 @@ prompting:
 regime:
   id: "scot"
   R_max: 96
-  lambda_r: 0.3
-  lambda_a: 0.7
 
 budget:
   id: "tokens"
-  target_train_tokens: 1_500_000 
+  target_train_tokens: 2_000_000 
 
 train:
   batch_size: 16
   grad_accum: 2
   grad_clip: 1.0
-  amp: true
+  loss:
+    use_segment_weights: true
+    rationale_weight: 1.0     # e.g. equal weight
+    answer_weight: 1.0       # keep final answers full weight
   optimizer:
     name: "adamw"
     lr: 1.0e-4
@@ -80,7 +81,7 @@ train:
 inference:
   decoding:
     strategy: "greedy"
-    max_new_tokens: 192
+    max_new_tokens: 224
     stop_sequences: ["Final Answer:"]
   self_consistency:
     enabled: false

@@ -1,4 +1,4 @@
-experiment_id: "D_scot_tokens_mistral"
+experiment_id: "da_tokens_mistral"
 seed: 42
 
 compute:
@@ -14,7 +14,7 @@ base_model:
   family: "mistral"
   model_id: "mistralai/Mistral-7B-Instruct-v0.3"
   trust_remote_code: true
-  max_seq_len: 1024
+  max_seq_len: 2048
   use_chat_format: true
   system_prompt: "You are a careful math tutor."
 
@@ -49,20 +49,20 @@ prompting:
     stop_sequences: ["Final Answer:"]
 
 regime:
-  id: "scot"
-  R_max: 96
-  lambda_r: 0.3
-  lambda_a: 0.7
+  id: "da"
 
 budget:
   id: "tokens"
-  target_train_tokens: 1_500_000 
+  target_train_tokens: 2_000_000   # count of non-pad tokens to process
 
 train:
-  batch_size: 16
-  grad_accum: 2
+  batch_size: 32
+  grad_accum: 1
   grad_clip: 1.0
-  amp: true
+  loss:
+    use_segment_weights: false
+    rationale_weight: 0.0     # e.g. only direct answer
+    answer_weight: 1.0       # keep final answers full weight
   optimizer:
     name: "adamw"
     lr: 1.0e-4
@@ -80,7 +80,7 @@ train:
 inference:
   decoding:
     strategy: "greedy"
-    max_new_tokens: 192
+    max_new_tokens: 32
     stop_sequences: ["Final Answer:"]
   self_consistency:
     enabled: false

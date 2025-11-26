@@ -141,7 +141,8 @@ def evaluate_em(cfg: Dict[str, Any], model, tok, split: str,
         fewshots = []
         with open(fewshot_file, "r", encoding="utf-8") as f:
             for line in f:
-                if not line.strip(): continue
+                if not line.strip(): 
+                    continue
                 fewshots.append(json.loads(line))
 
     # load raw rows for split
@@ -150,16 +151,19 @@ def evaluate_em(cfg: Dict[str, Any], model, tok, split: str,
     rows: List[Dict[str, Any]] = []
     with open(p, "r", encoding="utf-8") as f:
         for line in f:
-            if not line.strip(): continue
+            if not line.strip(): 
+                continue
             rows.append(json.loads(line))
-            if limit and len(rows) >= limit: break
+            if limit and len(rows) >= limit: 
+                break
 
     # decode budget
     default_cap = (R_max + 32) if regime != "da" else 32
     cap = int(max_new_tokens or default_cap)
 
     # anchor tokens for answer span
-    fa_ids = tok("Final Answer:", add_special_tokens=False).input_ids
+    answer_anchor = cfg["prompting"]["assistant_prefix"].strip() or "Final Answer:"
+    fa_ids = tok(answer_anchor, add_special_tokens=False).input_ids
     eos_ids = [tok.eos_token_id] if tok.eos_token_id is not None else []
 
     device = next(model.parameters()).device
@@ -173,7 +177,7 @@ def evaluate_em(cfg: Dict[str, Any], model, tok, split: str,
     t0 = time.time()
 
     for r in tqdm(rows, desc=f"EM[{split}]", unit="ex"):
-        user_text = build_user_text(r["question"], style, fewshots)
+        user_text = build_user_text(r["question"], style, fewshots, answer_anchor)
         prompt = apply_chat_prompt(tok, sys_prompt, user_text)
         enc = tok(prompt, return_tensors="pt").to(device)
 
@@ -228,7 +232,8 @@ def evaluate_em(cfg: Dict[str, Any], model, tok, split: str,
             eos_rel = None
             for j, tid in enumerate(gen_new):
                 if tid in eos_ids:
-                    eos_rel = j; break
+                    eos_rel = j
+                    break
             end = eos_rel if eos_rel is not None else len(gen_new)
             # avoid empty slice; cap to reasonable tail
             if end > start:

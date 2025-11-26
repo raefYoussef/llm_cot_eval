@@ -6,6 +6,14 @@ import glob
 import random
 import argparse
 import math
+import warnings
+
+# Silence the specific PEFT warning about missing config / vocab
+warnings.filterwarnings(
+    "ignore",
+    category=UserWarning,
+    message=r"Could not find a config file in .* - will assume that the vocabulary was not modified\.",
+)
 
 import torch
 from torch.utils.data import DataLoader
@@ -18,10 +26,10 @@ from cotxp.models.peft_loader import load_tokenizer, load_base_model, apply_lora
 from cotxp.datasets.processed_jsonl_dataset import ProcessedJsonlDataset
 from cotxp.datasets.concat_jsonl_dataset import ConcatJsonlDataset
 from cotxp.datasets.collate import SimpleDataCollator
-from cotxp.train.callbacks import KeepLastKCallback, DevEMCallback, TokenBudgetCallback
+from cotxp.train.callbacks import KeepLastKCallback, DevEMCallback, TokenBudgetCallback, LossFileLoggerCallback
+from cotxp.train.weighted_trainer import WeightedRationaleTrainer
 
 torch.backends.cuda.matmul.allow_tf32 = True
-
 
 # -------------------------
 # Helpers
@@ -106,53 +114,55 @@ def main():
     json.dump(manifest, open(os.path.join(run_dir, "manifest.json"), "w"), indent=2)
 
     # Tokenizer / Model (LoRA/QLoRA)
-    bm = cfg["base_model"]
-    pe = cfg["peft"]
-    tok = load_tokenizer(bm["model_id"])
+    model_cfg = cfg["base_model"]
+    peft_cfg = cfg["peft"]
+    tok = load_tokenizer(model_cfg["model_id"])
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     devices = compute.get("devices", None)
     device_map = resolve_device_map(devices)
-    model = load_base_model(bm["model_id"], pe["method"], device_map=device_map)
+    model = load_base_model(model_cfg["model_id"], peft_cfg["method"], device_map=device_map)
 
     # optional: gradient checkpointing + freeze embeddings
-    if pe.get("gradient_checkpointing", False):
+    if peft_cfg.get("gradient_checkpointing", False):
         model.gradient_checkpointing_enable()
-    if not pe.get("train_embeddings", False):
+    if not peft_cfg.get("train_embeddings", False):
         if hasattr(model, "get_input_embeddings"):
             model.get_input_embeddings().weight.requires_grad_(False)
 
     model = apply_lora(
         model,
-        r=pe.get("r", 16),
-        alpha=pe.get("alpha", 32),
-        dropout=pe.get("dropout", 0.05),
-        target_modules=pe.get("target_modules", None),
+        r=peft_cfg.get("r", 16),
+        alpha=peft_cfg.get("alpha", 32),
+        dropout=peft_cfg.get("dropout", 0.05),
+        target_modules=peft_cfg.get("target_modules", None),
     )
     model.print_trainable_parameters()
 
 
     # Datasets
-    pr = cfg["paths"]
+    prompting_cfg = cfg["prompting"]
+    path_cfg = cfg["paths"]
     ds_cfg = cfg["data"]
     regime = cfg["regime"]["id"]
     R_max = cfg.get("regime", {}).get("R_max", 128 if regime != "da" else 0)
-    max_len = bm.get("max_seq_len", 2048)
-    sys_prompt = bm.get("system_prompt", "You are a careful math tutor.")
+    answer_anchor = prompting_cfg.get("assistant_prefix", "Final Answer:")
+    max_len = model_cfg.get("max_seq_len", 2048)
+    sys_prompt = model_cfg.get("system_prompt", "You are a careful math tutor.")
     train_parts, dev_parts = [], []
     for name in ds_cfg["datasets"]:
         tr_path = latest_processed_split(
-            pr["data_root"], name, ds_cfg["splits"]["train"]
+            path_cfg["data_root"], name, ds_cfg["splits"]["train"]
         )
         train_parts.append(
-            ProcessedJsonlDataset(tr_path, tok, sys_prompt, regime, R_max, max_len)
+            ProcessedJsonlDataset(tr_path, tok, sys_prompt, regime, R_max, max_len, answer_anchor=answer_anchor)
         )
     for name in ds_cfg["eval_datasets"]:
         dv_path = latest_processed_split(
-            pr["data_root"], name, ds_cfg["splits"]["dev"]
+            path_cfg["data_root"], name, ds_cfg["splits"]["dev"]
         )
         dev_parts.append(
-            ProcessedJsonlDataset(dv_path, tok, sys_prompt, regime, R_max, max_len)
+            ProcessedJsonlDataset(dv_path, tok, sys_prompt, regime, R_max, max_len, answer_anchor=answer_anchor)
         )
     train_ds = (
         ConcatJsonlDataset(train_parts) if len(train_parts) > 1 else train_parts[0]
@@ -197,9 +207,10 @@ def main():
         lr_scheduler_type="cosine",
         dataloader_pin_memory=True,
         report_to=report_to,
-        gradient_checkpointing=pe.get("gradient_checkpointing", False),
+        gradient_checkpointing=peft_cfg.get("gradient_checkpointing", False),
         dataloader_num_workers=0,
         group_by_length=True, # Reduce padding waste
+        remove_unused_columns=False,
         
         # Precision: fp16 on RTX A6000; TF32 for speed
         fp16=True,
@@ -217,13 +228,28 @@ def main():
         save_total_limit=tr.get("keep_last_k", 3),
     )
 
-    trainer = Trainer(
-        model=model,
-        args=args_tr,
-        data_collator=collator,
-        train_dataset=train_ds,
-        eval_dataset=dev_ds,
-    )
+    loss_cfg = tr.get("loss", {})
+    use_seg_weights = loss_cfg.get("use_segment_weights", False)
+    
+    # Weighted trainer
+    if use_seg_weights:
+        trainer = WeightedRationaleTrainer(
+            model=model,
+            args=args_tr,
+            data_collator=collator,
+            train_dataset=train_ds,
+            eval_dataset=dev_ds,
+            rationale_weight=loss_cfg.get("rationale_weight", 1.0),
+            answer_weight=loss_cfg.get("answer_weight", 1.0),
+        )
+    else:
+        trainer = Trainer(
+            model=model,
+            args=args_tr,
+            data_collator=collator,
+            train_dataset=train_ds,
+            eval_dataset=dev_ds,
+        )
 
     # Callbacks
     # Token based budget
@@ -233,6 +259,10 @@ def main():
             log_every_batches=int(tr.get("log_every_batches", 50)),
         ))
     
+    # Loss / metrics file logger (JSONL)
+    loss_log_path = os.path.join(run_dir, "loss_log.jsonl")
+    trainer.add_callback(LossFileLoggerCallback(loss_log_path))
+    
     # # keep-last-k + dev EM (greedy, minimal)
     # k = tr.get("keep_last_k", 3)
     # trainer.add_callback(KeepLastKCallback(keep_last_k=k))
@@ -240,7 +270,7 @@ def main():
     # Dev EM callback reads raw rows (for exact EM via parsing)
     if cfg.get("metrics", {}).get("compute", {}).get("em", False):
         dev_raw_path = latest_processed_split(
-            pr["data_root"], ds_cfg["eval_datasets"][0], ds_cfg["splits"]["dev"]
+            path_cfg["data_root"], ds_cfg["eval_datasets"][0], ds_cfg["splits"]["dev"]
         )
         dev_rows = _load_dev_rows(dev_raw_path, limit=400) 
         dec = {"strategy": "greedy", "max_new_tokens": 32}

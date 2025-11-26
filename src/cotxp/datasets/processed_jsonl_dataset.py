@@ -23,6 +23,7 @@ class ProcessedJsonlDataset:
         R_max: int,
         max_seq_len: int,
         return_meta: bool = False,
+        answer_anchor: str = "Final Answer:",
     ):
         with open(path, "r", encoding="utf-8") as f:
             self.rows = [json.loads(l) for l in f if l.strip()]
@@ -32,19 +33,38 @@ class ProcessedJsonlDataset:
         self.R_max = R_max
         self.max_len = max_seq_len
         self.return_meta = return_meta
+        self.answer_anchor = answer_anchor
 
     def __len__(self) -> int:
         return len(self.rows)
 
     def __getitem__(self, i: int) -> Dict[str, Any]:
         ex = self.rows[i]
+
+        # question → user message → chat prompt
         prompt = apply_chat_prompt(self.tok, self.sys, ex["question"])
+
+        # build target text (rationale + EOR + anchor + final)
         target = build_assistant_target(
-            self.regime, ex.get("rationale", ""), ex.get("final", ""), self.R_max
+            regime=self.regime,
+            rationale=ex.get("rationale", ""),
+            final=ex.get("final", ""),
+            R_max=self.R_max,
+            answer_anchor=self.answer_anchor,
         )
-        feat = encode_example(self.tok, prompt, target, self.max_len)
+
+        # encode and (optionally) add segment_ids inside encode_example
+        feat = encode_example(
+            tok=self.tok,
+            prompt=prompt,
+            target=target,
+            max_len=self.max_len,
+            answer_anchor=self.answer_anchor,
+        )
+
         if self.return_meta:
             feat["_id"] = ex.get("id")
+
         return feat
 
 

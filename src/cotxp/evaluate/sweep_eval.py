@@ -1,14 +1,22 @@
 # cotxp/eval/sweep.py
 from __future__ import annotations
-import os, csv, json, argparse, time
+import os
+import csv
+import json
+import argparse
+import time
 from typing import List, Dict, Any, Optional
+
+import torch 
+
 from cotxp.configs.config import load_config
-from cotxp.eval.evaluate import load_model_and_tokenizer, evaluate_loss_only, evaluate_em, _ensure_dir
+from cotxp.evaluate.eval import load_model_and_tokenizer, evaluate_loss_only, evaluate_em
 
 def _resolve_run_dir(run_root: str, experiment_id: str) -> str:
     # Prefer exact match; else pick the most recent dir that starts with experiment_id
     exact = os.path.join(run_root, experiment_id)
-    if os.path.isdir(exact): return exact
+    if os.path.isdir(exact): 
+        return exact
     cands = [os.path.join(run_root, d) for d in os.listdir(run_root) if d.startswith(experiment_id)]
     if not cands:
         raise FileNotFoundError(f"No run dir for {experiment_id} under {run_root}")
@@ -33,6 +41,7 @@ def main():
     for r in rows:
         exp = r["experiment_id"]
         cfg_path = r["config_path"]
+        print(f"\n=========== {exp} ===========")
         run_dir = _resolve_run_dir(args.run_root, exp)
 
         cfg = load_config(cfg_path)
