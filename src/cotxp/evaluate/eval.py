@@ -71,15 +71,20 @@ def load_model_and_tokenizer(
     cfg: Dict[str, Any],
     run_or_ckpt: str,
     device_map: Dict[str, int] | None = None,
+    use_adapter: bool | None = None,
 ):
     """
     ### Function: load_model_and_tokenizer
-    Load tokenizer, base model, and attach PEFT adapter from a run or checkpoint.
+    Load tokenizer, base model, and (optionally) attach PEFT adapter from a run or checkpoint.
     """
     if device_map is None:
         device_map = {"": 0}
 
     bm, pe = cfg["base_model"], cfg["peft"]
+
+    # Decide whether to use adapter: config default, optionally overridden by caller
+    if use_adapter is None:
+        use_adapter = cfg.get("inference", {}).get("use_adapter", True)
 
     tok = load_tokenizer(bm["model_id"])
     if tok.pad_token_id is None:
@@ -88,9 +93,20 @@ def load_model_and_tokenizer(
 
     base = load_base_model(bm["model_id"], pe["method"], device_map=device_map)
 
-    run_root, adapter_dir = pick_run_and_adapter_dir(run_or_ckpt)
-    model = PeftModel.from_pretrained(base, adapter_dir, is_trainable=False)
-    model.set_adapter("default")
+    if use_adapter:
+        run_root, adapter_dir = pick_run_and_adapter_dir(run_or_ckpt)
+        adapter_cfg = os.path.join(adapter_dir, "adapter_config.json")
+
+        if not os.path.exists(adapter_cfg):
+            print(f"[warn] No adapter_config.json in {adapter_dir}; falling back to base model only.")
+            model = base
+        else:
+            model = PeftModel.from_pretrained(base, adapter_dir, is_trainable=False)
+            model.set_adapter("default")
+            print(f"[info] Loaded PEFT adapter from {adapter_dir}")
+    else:
+        print("[info] inference.use_adapter is False – using base model only (no adapter).")
+        model = base
 
     # Ensure generation uses explicit pad/eos (silences warnings)
     pad_id = tok.pad_token_id
@@ -264,6 +280,7 @@ def evaluate_em(
     sys_prompt = cfg["base_model"].get(
         "system_prompt", "You are a careful math tutor."
     )
+    hint_text = prompting.get("cot", {}).get("hint_text")
 
     # answer anchor (used both in prompting + confidence extraction)
     answer_anchor = prompting.get("assistant_prefix", "Final Answer:").strip() or "Final Answer:"
@@ -313,9 +330,16 @@ def evaluate_em(
 
     for r in tqdm(rows, desc=f"EM[{split}]", unit="ex"):
         # Build user text (minimal / cot_hint / cot_fewshot) and wrap as chat
-        user_text = build_user_text(r["question"], style, fewshots, answer_anchor)
+        user_text = build_user_text(
+            r["question"],
+            style,
+            fewshots,
+            answer_anchor,
+            hint_text,
+        )
         prompt = apply_chat_prompt(tok, sys_prompt, user_text)
         enc = tok(prompt, return_tensors="pt").to(device)
+        in_len = enc["input_ids"].shape[1]
 
         t1 = time.time()
         out = model.generate(
@@ -331,7 +355,8 @@ def evaluate_em(
         t2 = time.time()
 
         seq = out.sequences[0]
-        text = tok.decode(seq, skip_special_tokens=True)
+        gen_ids = seq[in_len:]
+        text = tok.decode(gen_ids, skip_special_tokens=True)
 
         span, pred_norm = "", ""
         try:
@@ -347,7 +372,6 @@ def evaluate_em(
         total += 1
 
         # Lengths & truncation detection
-        in_len = enc["input_ids"].shape[1]
         out_len = seq.shape[0] - in_len
         tokens_in_sum += in_len
         tokens_out_sum += out_len
@@ -384,6 +408,8 @@ def evaluate_em(
                 "id": r.get("id"),
                 "dataset": r.get("dataset", "unknown"),
                 "question": r["question"],
+                "user_text": user_text,
+                "prompt_text": prompt,
                 "gold": r.get("final", ""),
                 "gold_norm": gold_norm,
                 "pred_text": text,
@@ -395,6 +421,7 @@ def evaluate_em(
                 "latency_ms": lat,
                 "truncated": bool(truncated),
                 "answer_confidence": ans_conf,
+                "gen_ids": gen_ids.tolist(),
             }
         )
 
@@ -428,7 +455,7 @@ def evaluate_em(
 
     if save_dir:
         _ensure_dir(save_dir)
-        # always write predictions; metrics.json will be written by main()
+        # always write predictions; metrics.json will be written by run_eval / main()
         with open(
             os.path.join(save_dir, "predictions.jsonl"),
             "w",
@@ -441,6 +468,76 @@ def evaluate_em(
 
 
 # -------------------------
+# Library entry point for eval (used by CLI and sweeps)
+# -------------------------
+
+def run_eval(
+    cfg: Dict[str, Any],
+    run_dir: str,
+    split: str,
+    *,
+    loss_only: bool,
+    em: bool,
+    limit: Optional[int] = None,
+    max_new: Optional[int] = None,
+    style_override: Optional[str] = None,
+    fewshot_file_override: Optional[str] = None,
+    eval_tag: Optional[str] = None,
+    use_adapter: Optional[bool] = None,
+    device_map: Optional[Dict[str, int]] = None,
+    out_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    ### Function: run_eval
+    Load model + tokenizer, run loss-only and/or EM eval, optionally write metrics.json.
+    Returns a summary dict with keys 'loss_eval' and/or 'em_eval'.
+    """
+    if device_map is None:
+        device_map = {"": 0}
+
+    model, tok = load_model_and_tokenizer(
+        cfg,
+        run_dir,
+        device_map=device_map,
+        use_adapter=use_adapter,
+    )
+
+    summary: Dict[str, Any] = {
+        "config_hash": config_hash(cfg),
+        "run": run_dir,
+        "split": split,
+    }
+
+    if loss_only:
+        m_loss = evaluate_loss_only(
+            cfg, model, tok, split, limit=limit, batch_size=1
+        )
+        summary["loss_eval"] = m_loss
+
+    if em:
+        m_em = evaluate_em(
+            cfg,
+            model,
+            tok,
+            split,
+            limit=limit,
+            max_new_tokens=max_new,
+            style_override=style_override,
+            fewshot_file_override=fewshot_file_override,
+            save_dir=out_dir,
+        )
+        m_em["eval_tag"] = eval_tag or m_em.get("style")
+        summary["em_eval"] = m_em
+
+    if out_dir is not None:
+        _ensure_dir(out_dir)
+        with open(os.path.join(out_dir, "metrics.json"), "w") as w:
+            json.dump(summary, w, indent=2)
+
+    return summary
+
+
+# -------------------------
 # CLI
 # -------------------------
 
@@ -448,9 +545,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--run", required=True, help="Run root or a checkpoint dir")
-    ap.add_argument(
-        "--split", default="test", choices=["train", "dev", "test"]
-    )
+    ap.add_argument("--split", default="test", choices=["train", "dev", "test"])
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--loss-only", action="store_true")
     ap.add_argument("--em", action="store_true")
@@ -458,46 +553,36 @@ def main() -> None:
     ap.add_argument("--style", default=None, help="override prompting.style")
     ap.add_argument("--fewshot-file", default=None)
     ap.add_argument("--out-tag", default=None)
+    ap.add_argument("--no-adapter", action="store_true", help="Force eval to use base model only (ignore PEFT adapter)")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
-    device_map = {"": 0}  # single-GPU eval
-    model, tok = load_model_and_tokenizer(cfg, args.run, device_map=device_map)
+
+    # Decide on adapter usage: config default, overridden by CLI if needed
+    cfg_use_adapter = cfg.get("inference", {}).get("use_adapter", True)
+    if args.no_adapter:
+        cfg_use_adapter = False
 
     tag = args.out_tag or _now_tag()
     out_dir = _ensure_dir(os.path.join(args.run, "eval", f"{args.split}-{tag}"))
-    summary: Dict[str, Any] = {
-        "config_hash": config_hash(cfg),
-        "run": args.run,
-        "split": args.split,
-    }
 
-    if args.loss_only:
-        m = evaluate_loss_only(
-            cfg, model, tok, args.split, limit=args.limit, batch_size=1
-        )
-        summary["loss_eval"] = m
-        with open(os.path.join(out_dir, "metrics.json"), "w") as w:
-            json.dump(summary, w, indent=2)
+    summary = run_eval(
+        cfg,
+        args.run,
+        args.split,
+        loss_only=args.loss_only,
+        em=args.em,
+        limit=args.limit,
+        max_new=args.max_new,
+        style_override=args.style,
+        fewshot_file_override=args.fewshot_file,
+        eval_tag=args.out_tag,
+        use_adapter=cfg_use_adapter,
+        device_map={"": 0},
+        out_dir=out_dir,
+    )
 
-    if args.em:
-        m2 = evaluate_em(
-            cfg,
-            model,
-            tok,
-            args.split,
-            limit=args.limit,
-            max_new_tokens=args.max_new,
-            style_override=args.style,
-            fewshot_file_override=args.fewshot_file,
-            save_dir=out_dir,
-        )
-        # record eval tag for downstream analysis
-        m2["eval_tag"] = args.out_tag or m2.get("style")
-        summary["em_eval"] = m2
-        with open(os.path.join(out_dir, "metrics.json"), "w") as w:
-            json.dump(summary, w, indent=2)
-
+    # CLI visibility
     print(f"[ok] wrote: {out_dir}")
 
 

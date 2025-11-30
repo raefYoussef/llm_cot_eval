@@ -1,0 +1,86 @@
+{
+  "experiment_id": "F_fewshot_tokens_qwen",
+  "run": "runs/F_fewshot_tokens_qwen_seed_42",
+  "split": "test",
+  "em_eval": {
+    "split": "test",
+    "count": 1319,
+    "em": 0.20545868081880211,
+    "truncation_rate": 0.5579984836997726,
+    "runtime_sec": 7608.895413160324,
+    "avg_latency_ms": 5753.309325246399,
+    "avg_tokens_in": 204.03108415466264,
+    "avg_tokens_out": 224.39120545868082,
+    "decode_max_new_tokens": 256,
+    "style": "cot_fewshot",
+    "answer_conf_stats": {
+      "mean": 0.8802889632189408
+    },
+    "efficiency": {
+      "em_per_1k_gen_tokens": 0.9156271539199654
+    },
+    "calibration": {
+      "ece": 0.6745584266990572,
+      "num_bins": 10,
+      "bins": [
+        {
+          "lo": 0.3,
+          "hi": 0.4,
+          "mean_conf": 0.38538653745064055,
+          "acc": 1.0,
+          "frac": 0.0009124087591240876,
+          "count": 1
+        },
+        {
+          "lo": 0.4,
+          "hi": 0.5,
+          "mean_conf": 0.4845159605838853,
+          "acc": 0.5,
+          "frac": 0.0018248175182481751,
+          "count": 2
+        },
+        {
+          "lo": 0.5,
+          "hi": 0.6,
+          "mean_conf": 0.5482394442846422,
+          "acc": 0.75,
+          "frac": 0.0072992700729927005,
+          "count": 8
+        },
+        {
+          "lo": 0.6,
+          "hi": 0.7,
+          "mean_conf": 0.6678827521235613,
+          "acc": 0.25806451612903225,
+          "frac": 0.028284671532846715,
+          "count": 31
+        },
+        {
+          "lo": 0.7,
+          "hi": 0.8,
+          "mean_conf": 0.7574265596782637,
+          "acc": 0.47191011235955055,
+          "frac": 0.1624087591240876,
+          "count": 178
+        },
+        {
+          "lo": 0.8,
+          "hi": 0.9,
+          "mean_conf": 0.8518674269776899,
+          "acc": 0.168,
+          "frac": 0.34215328467153283,
+          "count": 375
+        },
+        {
+          "lo": 0.9,
+          "hi": 1.0,
+          "mean_conf": 0.9662271289817708,
+          "acc": 0.13373253493013973,
+          "frac": 0.45711678832116787,
+          "count": 501
+        }
+      ]
+    },
+    "eval_tag": "BASE"
+  }
+}

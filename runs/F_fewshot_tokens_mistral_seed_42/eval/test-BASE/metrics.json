@@ -1,0 +1,46 @@
+{
+  "experiment_id": "F_fewshot_tokens_mistral",
+  "run": "runs/F_fewshot_tokens_mistral_seed_42",
+  "split": "test",
+  "em_eval": {
+    "split": "test",
+    "count": 1319,
+    "em": 0.32297194844579225,
+    "truncation_rate": 0.21607278241091737,
+    "runtime_sec": 6581.454615354538,
+    "avg_latency_ms": 4987.774829416225,
+    "avg_tokens_in": 214.89613343442002,
+    "avg_tokens_out": 189.36542835481424,
+    "decode_max_new_tokens": 256,
+    "style": "cot_fewshot",
+    "answer_conf_stats": {
+      "mean": 0.8692216733614128
+    },
+    "efficiency": {
+      "em_per_1k_gen_tokens": 1.7055486381634526
+    },
+    "calibration": {
+      "ece": 0.8692216733614128,
+      "num_bins": 10,
+      "bins": [
+        {
+          "lo": 0.7,
+          "hi": 0.8,
+          "mean_conf": 0.739252037880318,
+          "acc": 0.0,
+          "frac": 0.5,
+          "count": 1
+        },
+        {
+          "lo": 0.9,
+          "hi": 1.0,
+          "mean_conf": 0.9991913088425075,
+          "acc": 0.0,
+          "frac": 0.5,
+          "count": 1
+        }
+      ]
+    },
+    "eval_tag": "BASE"
+  }
+}

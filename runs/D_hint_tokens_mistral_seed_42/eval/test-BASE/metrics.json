@@ -1,0 +1,38 @@
+{
+  "experiment_id": "D_hint_tokens_mistral",
+  "run": "runs/D_hint_tokens_mistral_seed_42",
+  "split": "test",
+  "em_eval": {
+    "split": "test",
+    "count": 1319,
+    "em": 0.2357846853677028,
+    "truncation_rate": 0.312357846853677,
+    "runtime_sec": 7079.001759052277,
+    "avg_latency_ms": 5365.238817285823,
+    "avg_tokens_in": 99.34040940106141,
+    "avg_tokens_out": 206.46398786959818,
+    "decode_max_new_tokens": 256,
+    "style": "cot_hint",
+    "answer_conf_stats": {
+      "mean": 0.9668476516850707
+    },
+    "efficiency": {
+      "em_per_1k_gen_tokens": 1.1420136160337244
+    },
+    "calibration": {
+      "ece": 0.9668476516850707,
+      "num_bins": 10,
+      "bins": [
+        {
+          "lo": 0.9,
+          "hi": 1.0,
+          "mean_conf": 0.9668476516850707,
+          "acc": 0.0,
+          "frac": 1.0,
+          "count": 1
+        }
+      ]
+    },
+    "eval_tag": "BASE"
+  }
+}

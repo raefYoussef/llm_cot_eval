@@ -1,4 +1,4 @@
-experiment_id: "scotw_tokens_qwen"
+experiment_id: "C_scotw_tokens_qwen"
 seed: 42
 
 compute:
@@ -19,6 +19,7 @@ base_model:
   system_prompt: "You are a careful math tutor."
 
 peft:
+  enabled: true
   method: "lora"
   r: 16
   alpha: 32
@@ -44,7 +45,7 @@ prompting:
   style: "minimal"
   assistant_prefix: "Final Answer:"
   cot:
-    hint_text: "Please reason step by step before the answer."
+    hint_text: "Show your reasoning, then end with a line `Final Answer: <numeric answer>`."
     fewshot_file: "configs/fewshot/gsm8k_cot_k3.jsonl"
     stop_sequences: ["Final Answer:"]
 
@@ -57,6 +58,7 @@ budget:
   target_train_tokens: 2_000_000 
 
 train:
+  do_train: true
   batch_size: 16
   grad_accum: 2
   grad_clip: 1.0
@@ -79,6 +81,7 @@ train:
   keep_last_k: 3
 
 inference:
+  use_adapter: true
   decoding:
     strategy: "greedy"
     max_new_tokens: 224

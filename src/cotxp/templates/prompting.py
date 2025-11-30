@@ -12,6 +12,7 @@ def build_user_text(
     style: str,
     fewshots: List[Dict[str, str]] | None,
     answer_anchor: str = DEFAULT_ANSWER_ANCHOR,
+    hint_text: str | None = None,
 ) -> str:
     """
     ### Function: build_user_text
@@ -20,8 +21,15 @@ def build_user_text(
     q = question.strip()
     if style == "minimal":
         return q
+
     if style == "cot_hint":
-        return q + "\n\nPlease reason step by step before the answer."
+        # Fall back to a sane default if config didn't provide one
+        hint = (
+            hint_text
+            or "Show your reasoning, then end with a line `Final Answer: <numeric answer>`."
+        )
+        return f"{q}\n\n{hint}"
+
     if style == "cot_fewshot" and fewshots:
         shots = [
             (
@@ -33,6 +41,7 @@ def build_user_text(
             for s in fewshots
         ]
         return "\n\n".join(shots) + f"\n\nQ: {q}"
+
     return q
 
 

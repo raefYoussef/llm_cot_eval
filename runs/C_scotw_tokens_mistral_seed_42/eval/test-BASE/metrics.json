@@ -1,0 +1,54 @@
+{
+  "experiment_id": "C_scotw_tokens_mistral",
+  "run": "runs/C_scotw_tokens_mistral_seed_42",
+  "split": "test",
+  "em_eval": {
+    "split": "test",
+    "count": 1319,
+    "em": 0.5451099317664898,
+    "truncation_rate": 0.016679302501895376,
+    "runtime_sec": 5133.558332204819,
+    "avg_latency_ms": 3886.8074298711144,
+    "avg_tokens_in": 79.34040940106141,
+    "avg_tokens_out": 117.3707354056103,
+    "decode_max_new_tokens": 256,
+    "style": "minimal",
+    "answer_conf_stats": {
+      "mean": 0.9950857846452212
+    },
+    "efficiency": {
+      "em_per_1k_gen_tokens": 4.644342815802393
+    },
+    "calibration": {
+      "ece": 0.44195361876223316,
+      "num_bins": 10,
+      "bins": [
+        {
+          "lo": 0.7,
+          "hi": 0.8,
+          "mean_conf": 0.7413878290296129,
+          "acc": 1.0,
+          "frac": 0.0015408320493066256,
+          "count": 2
+        },
+        {
+          "lo": 0.8,
+          "hi": 0.9,
+          "mean_conf": 0.8734754522115422,
+          "acc": 0.17647058823529413,
+          "frac": 0.013097072419106317,
+          "count": 17
+        },
+        {
+          "lo": 0.9,
+          "hi": 1.0,
+          "mean_conf": 0.9970988976730584,
+          "acc": 0.5582486317435497,
+          "frac": 0.985362095531587,
+          "count": 1279
+        }
+      ]
+    },
+    "eval_tag": "BASE"
+  }
+}

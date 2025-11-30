@@ -1,0 +1,70 @@
+{
+  "experiment_id": "D_hint_tokens_qwen",
+  "run": "runs/D_hint_tokens_qwen_seed_42",
+  "split": "test",
+  "em_eval": {
+    "split": "test",
+    "count": 1319,
+    "em": 0.5481425322213799,
+    "truncation_rate": 0.25701288855193327,
+    "runtime_sec": 6430.656443357468,
+    "avg_latency_ms": 4864.279757391963,
+    "avg_tokens_in": 99.30780894617135,
+    "avg_tokens_out": 191.54738438210765,
+    "decode_max_new_tokens": 256,
+    "style": "cot_hint",
+    "answer_conf_stats": {
+      "mean": 0.8977124352696123
+    },
+    "efficiency": {
+      "em_per_1k_gen_tokens": 2.8616550102710856
+    },
+    "calibration": {
+      "ece": 0.20618017720509618,
+      "num_bins": 10,
+      "bins": [
+        {
+          "lo": 0.5,
+          "hi": 0.6,
+          "mean_conf": 0.5520663592138181,
+          "acc": 0.3333333333333333,
+          "frac": 0.0030241935483870967,
+          "count": 3
+        },
+        {
+          "lo": 0.6,
+          "hi": 0.7,
+          "mean_conf": 0.6619235309911499,
+          "acc": 0.2857142857142857,
+          "frac": 0.028225806451612902,
+          "count": 28
+        },
+        {
+          "lo": 0.7,
+          "hi": 0.8,
+          "mean_conf": 0.759609922270316,
+          "acc": 0.42342342342342343,
+          "frac": 0.11189516129032258,
+          "count": 111
+        },
+        {
+          "lo": 0.8,
+          "hi": 0.9,
+          "mean_conf": 0.8546507344786265,
+          "acc": 0.5836177474402731,
+          "frac": 0.29536290322580644,
+          "count": 293
+        },
+        {
+          "lo": 0.9,
+          "hi": 1.0,
+          "mean_conf": 0.9616001997626914,
+          "acc": 0.8240574506283662,
+          "frac": 0.561491935483871,
+          "count": 557
+        }
+      ]
+    },
+    "eval_tag": "BASE"
+  }
+}

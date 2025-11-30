@@ -138,10 +138,11 @@ def parse_final_from_output(text: str) -> Tuple[str, str]:
     t = text.strip()
     tl = t.lower()
 
-    # Handle 'Final Answer' 
+    # Handle 'Final Answer' – use last occurrence, not first
     anchor_re = re.compile(r"final\s*answer\s*:?\s*", flags=re.I)
-    m = anchor_re.search(t)
-    if m:
+    matches = list(anchor_re.finditer(t))
+    if matches:
+        m = matches[-1]   # take the last match
         tail = t[m.end():]
         # same-line content up to newline
         first_line_end = tail.find("\n")
@@ -164,7 +165,6 @@ def parse_final_from_output(text: str) -> Tuple[str, str]:
             span = ln.lstrip()[4:].strip()
             if span:
                 return span, normalize_answer_text(span)
-            # if '####' with no content, keep searching
 
     # Fallback: last number in the whole text
     mnums = list(_NUM.finditer(t))

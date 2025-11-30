@@ -1,0 +1,62 @@
+{
+  "experiment_id": "C_scotw_tokens_qwen",
+  "run": "runs/C_scotw_tokens_qwen_seed_42",
+  "split": "test",
+  "em_eval": {
+    "split": "test",
+    "count": 1319,
+    "em": 0.7604245640636846,
+    "truncation_rate": 0.03184230477634572,
+    "runtime_sec": 5464.237889051437,
+    "avg_latency_ms": 4132.473843821077,
+    "avg_tokens_in": 81.30780894617135,
+    "avg_tokens_out": 128.36921910538285,
+    "decode_max_new_tokens": 256,
+    "style": "minimal",
+    "answer_conf_stats": {
+      "mean": 0.9939320885192627
+    },
+    "efficiency": {
+      "em_per_1k_gen_tokens": 5.923729764527312
+    },
+    "calibration": {
+      "ece": 0.21580708851926236,
+      "num_bins": 10,
+      "bins": [
+        {
+          "lo": 0.6,
+          "hi": 0.7,
+          "mean_conf": 0.6884702166692576,
+          "acc": 0.0,
+          "frac": 0.0015625,
+          "count": 2
+        },
+        {
+          "lo": 0.7,
+          "hi": 0.8,
+          "mean_conf": 0.7693826614954656,
+          "acc": 0.0,
+          "frac": 0.00234375,
+          "count": 3
+        },
+        {
+          "lo": 0.8,
+          "hi": 0.9,
+          "mean_conf": 0.8669964230756623,
+          "acc": 0.3333333333333333,
+          "frac": 0.01171875,
+          "count": 15
+        },
+        {
+          "lo": 0.9,
+          "hi": 1.0,
+          "mean_conf": 0.9964627290005523,
+          "acc": 0.7865079365079365,
+          "frac": 0.984375,
+          "count": 1260
+        }
+      ]
+    },
+    "eval_tag": "BASE"
+  }
+}

@@ -123,6 +123,9 @@ def main():
     device_map = resolve_device_map(devices)
     model = load_base_model(model_cfg["model_id"], peft_cfg["method"], device_map=device_map)
 
+    # PEFT
+    peft_enabled = peft_cfg.get("enabled", True)
+    
     # optional: gradient checkpointing + freeze embeddings
     if peft_cfg.get("gradient_checkpointing", False):
         model.gradient_checkpointing_enable()
@@ -130,15 +133,32 @@ def main():
         if hasattr(model, "get_input_embeddings"):
             model.get_input_embeddings().weight.requires_grad_(False)
 
-    model = apply_lora(
-        model,
-        r=peft_cfg.get("r", 16),
-        alpha=peft_cfg.get("alpha", 32),
-        dropout=peft_cfg.get("dropout", 0.05),
-        target_modules=peft_cfg.get("target_modules", None),
-    )
-    model.print_trainable_parameters()
+    # Apply LoRA only if enabled
+    if peft_enabled:
+        model = apply_lora(
+            model,
+            r=peft_cfg.get("r", 16),
+            alpha=peft_cfg.get("alpha", 32),
+            dropout=peft_cfg.get("dropout", 0.05),
+            target_modules=peft_cfg.get("target_modules", None),
+        )
+        model.print_trainable_parameters()
+    else:
+        print("[info] peft.enabled is False - using base model without adapters.")
 
+    # Training
+    train_cfg = cfg["train"]
+    sch_cfg = train_cfg["schedule"]
+    opt_cfg = train_cfg["optimizer"]
+    do_train = train_cfg.get("do_train", True)
+
+    # Early exit: base-only run, no training (prompt-only baseline)
+    if not do_train:
+        print("[info] train.do_train is False - saving model and exiting without training.")
+        tok.save_pretrained(run_dir)
+        model.save_pretrained(run_dir)
+        print(f"[OK] Saved base model (no training) to {run_dir}")
+        return
 
     # Datasets
     prompting_cfg = cfg["prompting"]
@@ -172,9 +192,6 @@ def main():
     collator = SimpleDataCollator(tok)
     
     # Trainer
-    tr = cfg["train"]
-    sch = tr["schedule"]
-    opt = tr["optimizer"]
     report_to = []
     if cfg.get("logging", {}).get("tensorboard", False):
         report_to.append("tensorboard")
@@ -192,18 +209,18 @@ def main():
 
     args_tr = TrainingArguments(
         output_dir=run_dir,
-        per_device_train_batch_size=tr["batch_size"],
-        gradient_accumulation_steps=tr["grad_accum"],
-        max_grad_norm=tr.get("grad_clip", 1.0),
-        learning_rate=opt["lr"],
-        weight_decay=opt.get("weight_decay", 0.0),
-        warmup_steps=sch.get("warmup_steps", 0),
+        per_device_train_batch_size=train_cfg["batch_size"],
+        gradient_accumulation_steps=train_cfg["grad_accum"],
+        max_grad_norm=train_cfg.get("grad_clip", 1.0),
+        learning_rate=opt_cfg["lr"],
+        weight_decay=opt_cfg.get("weight_decay", 0.0),
+        warmup_steps=sch_cfg.get("warmup_steps", 0),
         num_train_epochs=1e9,  # use max_steps or max_tokens instead
         max_steps=max_steps,
-        logging_steps=max(5, tr["eval_every_steps"]),
-        save_steps=tr["save_every_steps"],
+        logging_steps=max(5, train_cfg["eval_every_steps"]),
+        save_steps=train_cfg["save_every_steps"],
         eval_strategy="steps",
-        eval_steps=tr["eval_every_steps"],
+        eval_steps=train_cfg["eval_every_steps"],
         lr_scheduler_type="cosine",
         dataloader_pin_memory=True,
         report_to=report_to,
@@ -225,10 +242,10 @@ def main():
         metric_for_best_model="eval_loss",
         greater_is_better=False,
         load_best_model_at_end=True,
-        save_total_limit=tr.get("keep_last_k", 3),
+        save_total_limit=train_cfg.get("keep_last_k", 3),
     )
 
-    loss_cfg = tr.get("loss", {})
+    loss_cfg = train_cfg.get("loss", {})
     use_seg_weights = loss_cfg.get("use_segment_weights", False)
     
     # Weighted trainer
@@ -256,7 +273,7 @@ def main():
     if mode in ("tokens", "both") and budget.get("target_train_tokens"):
         trainer.add_callback(TokenBudgetCallback(
             target_tokens=int(budget["target_train_tokens"]),
-            log_every_batches=int(tr.get("log_every_batches", 50)),
+            log_every_batches=int(train_cfg.get("log_every_batches", 50)),
         ))
     
     # Loss / metrics file logger (JSONL)
@@ -264,7 +281,7 @@ def main():
     trainer.add_callback(LossFileLoggerCallback(loss_log_path))
     
     # # keep-last-k + dev EM (greedy, minimal)
-    # k = tr.get("keep_last_k", 3)
+    # k = train_cfg.get("keep_last_k", 3)
     # trainer.add_callback(KeepLastKCallback(keep_last_k=k))
 
     # Dev EM callback reads raw rows (for exact EM via parsing)

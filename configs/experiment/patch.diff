@@ -1,0 +1,34 @@
+diff --git a/project/configs/experiment/C_scotw_tokens_llama.yaml b/project/configs/experiment/C_scotw_tokens_llama.yaml
+index 16e89b4..74b0f94 100644
+--- a/project/configs/experiment/C_scotw_tokens_llama.yaml
++++ b/project/configs/experiment/C_scotw_tokens_llama.yaml
+@@ -1,4 +1,4 @@
+-experiment_id: "scotw_tokens_llama"
++experiment_id: "C_scotw_tokens_llama"
+ seed: 42
+ 
+ compute:
+@@ -19,6 +19,7 @@ base_model:
+   system_prompt: "You are a careful math tutor."
+ 
+ peft:
++  enabled: true
+   method: "lora"
+   r: 16
+   alpha: 32
+@@ -57,6 +58,7 @@ budget:
+   target_train_tokens: 2_000_000 
+ 
+ train:
++  do_train: true
+   batch_size: 16
+   grad_accum: 2
+   grad_clip: 1.0
+@@ -79,6 +81,7 @@ train:
+   keep_last_k: 3
+ 
+ inference:
++  use_adapter: true
+   decoding:
+     strategy: "greedy"
+     max_new_tokens: 224
