@@ -4,8 +4,9 @@ plot_eval.py
 
 Collect eval metrics from multiple runs and generate comparison plots.
 
-Intended to compare regimes (da/scot/scotw/hint/fewshots) and
-eval styles (minimal/cot_hint/cot_fewshot) across models.
+Regime-centric:
+  - Bars: metric vs regime, with bars for each model + overall avg.
+  - Scatter: EM vs tokens/latency/ECE/confidence, color by Regime, marker by model.
 """
 
 import os
@@ -15,6 +16,7 @@ from typing import List, Dict, Any
 
 import pandas as pd
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 
 
 # ---------- helpers ----------
@@ -41,7 +43,6 @@ def find_eval_dir(run_dir: str, split: str = "test", prefer_tag: str = "BASE") -
     if not os.path.isdir(eval_root):
         raise FileNotFoundError(f"No eval/ directory in {run_dir}")
 
-    # candidate subdirs for this split
     subdirs = [
         d
         for d in os.listdir(eval_root)
@@ -110,7 +111,6 @@ def collect_runs(run_dirs: List[str], split: str = "test") -> pd.DataFrame:
             eval_dir = find_eval_dir(rd, split=split, prefer_tag="BASE")
             m = load_metrics_file(eval_dir)
         except FileNotFoundError as e:
-            # Skip dirs that don't look like real runs (e.g., the top-level 'runs/' itself)
             print(f"[warn] skipping {rd}: {e}")
             continue
 
@@ -121,7 +121,7 @@ def collect_runs(run_dirs: List[str], split: str = "test") -> pd.DataFrame:
         row = {
             **meta,
             "split": m.get("split", split),
-            "style": m.get("style"),
+            "style": m.get("style"),  # kept for completeness, but not central now
             "eval_tag": m.get("eval_tag"),
             "em": m.get("em"),
             "truncation_rate": m.get("truncation_rate"),
@@ -144,378 +144,207 @@ def _ensure_out_dir(out_dir: str) -> None:
     os.makedirs(out_dir, exist_ok=True)
 
 
-# ---------- plotting ----------
+# ---------- regime-centric bar plots (model + avg) ----------
 
-def plot_em_by_model_tag(df: pd.DataFrame, out_dir: str) -> None:
+def plot_metric_by_regime_model_avg(
+    df: pd.DataFrame,
+    metric: str,
+    y_label: str,
+    title: str,
+    filename: str,
+    out_dir: str,
+    ylim: tuple | None = None,
+) -> None:
     """
-    Bar chart: EM by model and regime (averaged over seeds).
+    Bar chart: metric vs regime, with bars for each model + overall avg.
     """
     if df.empty:
         return
-    pivot = df.pivot_table(
-        index="model",
-        columns="regime",
-        values="em",
-        aggfunc="mean",
+
+    sub = df.dropna(subset=["regime", "model", metric]).copy()
+    if sub.empty:
+        return
+
+    # Mean per (regime, model)
+    grouped = (
+        sub.groupby(["regime", "model"])[metric]
+        .mean()
+        .reset_index()
     )
+
+    # Overall mean per regime (across models) as "avg"
+    avg = (
+        grouped.groupby("regime")[metric]
+        .mean()
+        .reset_index()
+    )
+    avg["model"] = "avg"
+
+    combined = pd.concat([grouped, avg], ignore_index=True)
+
+    # Order models with "avg" last
+    models = sorted([m for m in combined["model"].unique() if m != "avg"]) + ["avg"]
+    regimes = sorted(combined["regime"].unique())
+
+    pivot = combined.pivot(index="regime", columns="model", values=metric)
+    pivot = pivot.reindex(index=regimes, columns=models)
+
     ax = pivot.plot(kind="bar")
-    ax.set_ylabel("Exact Match (EM)")
-    ax.set_title("EM by Model and Regime")
-    ax.set_ylim(0.0, 1.0)
-    ax.legend(title="Regime")
-    _ensure_out_dir(out_dir)
-    plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "em_by_model_regime.png"))
-    plt.close()
-
-
-def plot_em_by_regime_style(df: pd.DataFrame, out_dir: str) -> None:
-    """
-    Bar chart: EM by regime and eval style (minimal / cot_hint / cot_fewshot).
-    Averages over seeds and models.
-    """
-    if df.empty:
-        return
-    sub = df.dropna(subset=["style"]).copy()
-    if sub.empty:
-        return
-    pivot = sub.pivot_table(
-        index="regime",
-        columns="style",
-        values="em",
-        aggfunc="mean",
-    )
-    ax = pivot.plot(kind="bar")
-    ax.set_ylabel("Exact Match (EM)")
-    ax.set_title("EM by Regime and Eval Style")
-    ax.set_ylim(0.0, 1.0)
-    ax.legend(title="Style", fontsize="small")
-    _ensure_out_dir(out_dir)
-    plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "em_by_regime_style.png"))
-    plt.close()
-
-
-def plot_ece_by_regime_style(df: pd.DataFrame, out_dir: str) -> None:
-    """
-    Bar chart: ECE by regime and eval style.
-    """
-    if df.empty:
-        return
-    sub = df.dropna(subset=["style", "ece"]).copy()
-    if sub.empty:
-        return
-    pivot = sub.pivot_table(
-        index="regime",
-        columns="style",
-        values="ece",
-        aggfunc="mean",
-    )
-    ax = pivot.plot(kind="bar")
-    ax.set_ylabel("Expected Calibration Error (ECE)")
-    ax.set_title("ECE by Regime and Eval Style")
-    ax.legend(title="Style", fontsize="small")
-    _ensure_out_dir(out_dir)
-    plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "ece_by_regime_style.png"))
-    plt.close()
-
-
-def plot_efficiency_by_regime_style(df: pd.DataFrame, out_dir: str) -> None:
-    """
-    Bar chart: EM per 1k generated tokens by regime and style.
-    """
-    if df.empty:
-        return
-    sub = df.dropna(subset=["style", "em_per_1k_gen_tokens"]).copy()
-    if sub.empty:
-        return
-    pivot = sub.pivot_table(
-        index="regime",
-        columns="style",
-        values="em_per_1k_gen_tokens",
-        aggfunc="mean",
-    )
-    ax = pivot.plot(kind="bar")
-    ax.set_ylabel("EM per 1k generated tokens")
-    ax.set_title("Efficiency by Regime and Eval Style")
-    ax.legend(title="Style", fontsize="small")
-    _ensure_out_dir(out_dir)
-    plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "efficiency_by_regime_style.png"))
-    plt.close()
-
-
-def plot_em_vs_tokens(df: pd.DataFrame, out_dir: str) -> None:
-    """
-    Scatter: EM vs avg_tokens_out.
-    Each (model, mode) pair gets its own color.
-    """
-    if df.empty:
-        return
-    sub = df.dropna(subset=["avg_tokens_out", "em"]).copy()
-    if sub.empty:
-        return
-
-    sub["mode"] = sub.apply(
-        lambda r: f"{r['regime']}/{r['style']}" if pd.notnull(r["style"]) else r["regime"],
-        axis=1,
-    )
-    sub["series"] = sub.apply(
-        lambda r: f"{r['model']}-{r['mode']}",
-        axis=1,
-    )
-
-    series_labels = sorted(sub["series"].unique())
-    colors = _color_map_for_labels(series_labels)
-
-    fig, ax = plt.subplots()
-
-    for (model, mode), grp in sub.groupby(["model", "mode"]):
-        label = f"{model}-{mode}"
-        ax.scatter(
-            grp["avg_tokens_out"],
-            grp["em"],
-            label=label,
-            color=colors[label],
-        )
-
-    ax.set_xlabel("Avg generated tokens (out)")
-    ax.set_ylabel("Exact Match (EM)")
-    ax.set_title("EM vs output length")
-
-    handles, labels = ax.get_legend_handles_labels()
-    uniq = dict(zip(labels, handles))
-    ax.legend(uniq.values(), uniq.keys(), fontsize="x-small")
+    ax.set_ylabel(y_label)
+    ax.set_title(title)
+    if ylim is not None:
+        ax.set_ylim(*ylim)
+    ax.legend(title="Model", fontsize="small")
 
     _ensure_out_dir(out_dir)
     plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "em_vs_tokens.png"))
+    plt.savefig(os.path.join(out_dir, filename))
     plt.close()
 
 
-def plot_em_vs_latency(df: pd.DataFrame, out_dir: str) -> None:
+# ---------- scatter plots with color=regime, marker=model ----------
+
+def _scatter_with_regime_model_legend(
+    df: pd.DataFrame,
+    x_col: str,
+    y_col: str,
+    x_label: str,
+    y_label: str,
+    title: str,
+    filename: str,
+    out_dir: str,
+) -> None:
     """
-    Scatter: EM vs avg latency.
-    Each (model, mode) pair gets its own color.
-    """
-    if df.empty:
-        return
-    sub = df.dropna(subset=["avg_latency_ms", "em"]).copy()
-    if sub.empty:
-        return
-
-    sub["mode"] = sub.apply(
-        lambda r: f"{r['regime']}/{r['style']}" if pd.notnull(r["style"]) else r["regime"],
-        axis=1,
-    )
-    sub["series"] = sub.apply(
-        lambda r: f"{r['model']}-{r['mode']}",
-        axis=1,
-    )
-
-    series_labels = sorted(sub["series"].unique())
-    colors = _color_map_for_labels(series_labels)
-
-    fig, ax = plt.subplots()
-
-    for (model, mode), grp in sub.groupby(["model", "mode"]):
-        label = f"{model}-{mode}"
-        ax.scatter(
-            grp["avg_latency_ms"],
-            grp["em"],
-            label=label,
-            color=colors[label],
-        )
-
-    ax.set_xlabel("Avg latency (ms)")
-    ax.set_ylabel("Exact Match (EM)")
-    ax.set_title("EM vs latency")
-
-    handles, labels = ax.get_legend_handles_labels()
-    uniq = dict(zip(labels, handles))
-    ax.legend(uniq.values(), uniq.keys(), fontsize="x-small")
-
-    _ensure_out_dir(out_dir)
-    plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "em_vs_latency.png"))
-    plt.close()
-
-
-def plot_em_vs_ece(df: pd.DataFrame, out_dir: str) -> None:
-    """
-    Scatter: EM vs ECE, to see accuracy vs calibration tradeoff.
-    Each (model, mode) pair gets its own color.
-    """
-    if df.empty:
-        return
-    sub = df.dropna(subset=["em", "ece"]).copy()
-    if sub.empty:
-        return
-
-    sub["mode"] = sub.apply(
-        lambda r: f"{r['regime']}/{r['style']}" if pd.notnull(r["style"]) else r["regime"],
-        axis=1,
-    )
-    sub["series"] = sub.apply(
-        lambda r: f"{r['model']}-{r['mode']}",
-        axis=1,
-    )
-
-    series_labels = sorted(sub["series"].unique())
-    colors = _color_map_for_labels(series_labels)
-
-    fig, ax = plt.subplots()
-
-    for (model, mode), grp in sub.groupby(["model", "mode"]):
-        label = f"{model}-{mode}"
-        ax.scatter(
-            grp["ece"],
-            grp["em"],
-            label=label,
-            color=colors[label],
-        )
-
-    ax.set_xlabel("ECE (lower is better)")
-    ax.set_ylabel("Exact Match (EM)")
-    ax.set_title("EM vs ECE by Model / Mode")
-
-    handles, labels = ax.get_legend_handles_labels()
-    uniq = dict(zip(labels, handles))
-    ax.legend(uniq.values(), uniq.keys(), fontsize="x-small")
-
-    _ensure_out_dir(out_dir)
-    plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "em_vs_ece.png"))
-    plt.close()
-
-
-def plot_em_vs_confidence(df: pd.DataFrame, out_dir: str) -> None:
-    """
-    Scatter: EM vs mean answer confidence.
-    Each (model, mode) pair gets its own color.
-    """
-    if df.empty:
-        return
-    sub = df.dropna(subset=["em", "mean_answer_conf"]).copy()
-    if sub.empty:
-        return
-
-    sub["mode"] = sub.apply(
-        lambda r: f"{r['regime']}/{r['style']}" if pd.notnull(r["style"]) else r["regime"],
-        axis=1,
-    )
-    sub["series"] = sub.apply(
-        lambda r: f"{r['model']}-{r['mode']}",
-        axis=1,
-    )
-
-    series_labels = sorted(sub["series"].unique())
-    colors = _color_map_for_labels(series_labels)
-
-    fig, ax = plt.subplots()
-
-    for (model, mode), grp in sub.groupby(["model", "mode"]):
-        label = f"{model}-{mode}"
-        ax.scatter(
-            grp["mean_answer_conf"],
-            grp["em"],
-            label=label,
-            color=colors[label],
-        )
-
-    ax.set_xlabel("Mean answer confidence")
-    ax.set_ylabel("Exact Match (EM)")
-    ax.set_title("EM vs mean answer confidence")
-
-    handles, labels = ax.get_legend_handles_labels()
-    uniq = dict(zip(labels, handles))
-    ax.legend(uniq.values(), uniq.keys(), fontsize="x-small")
-
-    _ensure_out_dir(out_dir)
-    plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "em_vs_mean_conf.png"))
-    plt.close()
-
-
-def plot_em_vs_tokens_by_regime(df: pd.DataFrame, out_dir: str) -> None:
-    """
-    Line plot: EM vs avg_tokens_out, one line per regime.
-    Useful when you sweep decoding caps and want the tradeoff directly.
+    Generic scatter: x_col vs y_col, color-coded by Regime and marker-coded by model.
     """
     if df.empty:
         return
 
-    sub = df.dropna(subset=["avg_tokens_out", "em", "regime"]).copy()
+    sub = df.dropna(subset=[x_col, y_col, "regime", "model"]).copy()
     if sub.empty:
         return
 
     regimes = sorted(sub["regime"].unique())
-    colors = _color_map_for_labels(regimes)
+    models = sorted(sub["model"].unique())
+
+    regime_colors = _color_map_for_labels(regimes)
+    marker_list = ["o", "s", "^", "D", "P", "X", "v", "<", ">"]
+    model_markers = {
+        m: marker_list[i % len(marker_list)]
+        for i, m in enumerate(models)
+    }
 
     fig, ax = plt.subplots()
 
-    for regime, grp in sub.groupby("regime"):
-        grp = grp.sort_values("avg_tokens_out")
-        ax.plot(
-            grp["avg_tokens_out"],
-            grp["em"],
-            marker="o",
-            linestyle="-",
-            label=regime,
-            color=colors[regime],
+    # Plot points
+    for _, row in sub.iterrows():
+        ax.scatter(
+            row[x_col],
+            row[y_col],
+            color=regime_colors[row["regime"]],
+            marker=model_markers[row["model"]],
+            alpha=0.8,
         )
 
-    ax.set_xlabel("Avg generated tokens (out)")
-    ax.set_ylabel("Exact Match (EM)")
-    ax.set_title("EM vs output length by regime")
-    ax.set_ylim(0.0, 1.0)
-    ax.legend(title="Regime", fontsize="small")
+    ax.set_xlabel(x_label)
+    ax.set_ylabel(y_label)
+    ax.set_title(title)
+
+    # Build two separate legends: one for regimes (colors), one for models (markers)
+    regime_handles = [
+        Line2D(
+            [0],
+            [0],
+            marker="o",
+            linestyle="",
+            color=regime_colors[r],
+            label=r,
+        )
+        for r in regimes
+    ]
+    model_handles = [
+        Line2D(
+            [0],
+            [0],
+            marker=model_markers[m],
+            linestyle="",
+            color="black",
+            markerfacecolor="none",
+            label=m,
+        )
+        for m in models
+    ]
+
+    first_legend = ax.legend(
+        handles=regime_handles,
+        title="Regime",
+        loc="best",
+        fontsize="x-small",
+    )
+    ax.add_artist(first_legend)
+    ax.legend(
+        handles=model_handles,
+        title="Model",
+        loc="lower left",
+        fontsize="x-small",
+    )
 
     _ensure_out_dir(out_dir)
     plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "em_vs_tokens_by_regime.png"))
+    plt.savefig(os.path.join(out_dir, filename))
     plt.close()
 
 
-def plot_em_vs_tokens_by_style(df: pd.DataFrame, out_dir: str) -> None:
-    """
-    Line plot: EM vs avg_tokens_out, one line per eval style
-    (minimal / cot_hint / cot_fewshot).
-    """
-    if df.empty:
-        return
+def plot_em_vs_tokens(df: pd.DataFrame, out_dir: str) -> None:
+    _scatter_with_regime_model_legend(
+        df,
+        x_col="avg_tokens_out",
+        y_col="em",
+        x_label="Avg generated tokens (out)",
+        y_label="Exact Match (EM)",
+        title="EM vs output length (run-level)",
+        filename="em_vs_tokens.png",
+        out_dir=out_dir,
+    )
 
-    sub = df.dropna(subset=["avg_tokens_out", "em", "style"]).copy()
-    if sub.empty:
-        return
 
-    styles = sorted(sub["style"].unique())
-    colors = _color_map_for_labels(styles)
+def plot_em_vs_latency(df: pd.DataFrame, out_dir: str) -> None:
+    _scatter_with_regime_model_legend(
+        df,
+        x_col="avg_latency_ms",
+        y_col="em",
+        x_label="Avg latency (ms)",
+        y_label="Exact Match (EM)",
+        title="EM vs latency (run-level)",
+        filename="em_vs_latency.png",
+        out_dir=out_dir,
+    )
 
-    fig, ax = plt.subplots()
 
-    for style, grp in sub.groupby("style"):
-        grp = grp.sort_values("avg_tokens_out")
-        ax.plot(
-            grp["avg_tokens_out"],
-            grp["em"],
-            marker="o",
-            linestyle="-",
-            label=style,
-            color=colors[style],
-        )
+def plot_em_vs_ece(df: pd.DataFrame, out_dir: str) -> None:
+    _scatter_with_regime_model_legend(
+        df,
+        x_col="ece",
+        y_col="em",
+        x_label="ECE (lower is better)",
+        y_label="Exact Match (EM)",
+        title="EM vs ECE by Regime/model",
+        filename="em_vs_ece.png",
+        out_dir=out_dir,
+    )
 
-    ax.set_xlabel("Avg generated tokens (out)")
-    ax.set_ylabel("Exact Match (EM)")
-    ax.set_title("EM vs output length by eval style")
-    ax.set_ylim(0.0, 1.0)
-    ax.legend(title="Style", fontsize="small")
 
-    _ensure_out_dir(out_dir)
-    plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "em_vs_tokens_by_style.png"))
-    plt.close()
+def plot_em_vs_confidence(df: pd.DataFrame, out_dir: str) -> None:
+    _scatter_with_regime_model_legend(
+        df,
+        x_col="mean_answer_conf",
+        y_col="em",
+        x_label="Mean answer confidence",
+        y_label="Exact Match (EM)",
+        title="EM vs mean answer confidence",
+        filename="em_vs_mean_conf.png",
+        out_dir=out_dir,
+    )
 
 
 # ---------- CLI ----------
@@ -565,17 +394,67 @@ def main() -> None:
     os.makedirs(args.out_dir, exist_ok=True)
     df.to_csv(os.path.join(args.out_dir, "eval_summary.csv"), index=False)
 
-    # Core plots
-    plot_em_by_model_tag(df, args.out_dir)
-    plot_em_by_regime_style(df, args.out_dir)
-    plot_ece_by_regime_style(df, args.out_dir)
-    plot_efficiency_by_regime_style(df, args.out_dir)
+    # Regime-centric bars: model + avg
+    plot_metric_by_regime_model_avg(
+        df,
+        metric="em",
+        y_label="Exact Match (EM)",
+        title="EM by Regime",
+        filename="em_by_regime_model_avg.png",
+        out_dir=args.out_dir,
+        ylim=(0.0, 1.0),
+    )
+    plot_metric_by_regime_model_avg(
+        df,
+        metric="ece",
+        y_label="ECE (lower is better)",
+        title="ECE by Regime",
+        filename="ece_by_regime_model_avg.png",
+        out_dir=args.out_dir,
+        ylim=None,
+    )
+    plot_metric_by_regime_model_avg(
+        df,
+        metric="em_per_1k_gen_tokens",
+        y_label="EM per 1k generated tokens",
+        title="Efficiency by Regime",
+        filename="efficiency_by_regime_model_avg.png",
+        out_dir=args.out_dir,
+        ylim=None,
+    )
+    plot_metric_by_regime_model_avg(
+        df,
+        metric="truncation_rate",
+        y_label="Truncation rate",
+        title="Truncation rate by Regime",
+        filename="truncation_by_regime_model_avg.png",
+        out_dir=args.out_dir,
+        ylim=(0.0, 1.0),
+    )
+    plot_metric_by_regime_model_avg(
+        df,
+        metric="avg_tokens_out",
+        y_label="Avg generated tokens (out)",
+        title="Avg output length by Regime",
+        filename="tokens_out_by_regime_model_avg.png",
+        out_dir=args.out_dir,
+        ylim=None,
+    )
+    plot_metric_by_regime_model_avg(
+        df,
+        metric="avg_latency_ms",
+        y_label="Avg latency (ms)",
+        title="Avg latency by Regime",
+        filename="latency_by_regime_model_avg.png",
+        out_dir=args.out_dir,
+        ylim=None,
+    )
+
+    # Run-level scatter plots
     plot_em_vs_tokens(df, args.out_dir)
     plot_em_vs_latency(df, args.out_dir)
     plot_em_vs_ece(df, args.out_dir)
     plot_em_vs_confidence(df, args.out_dir)
-    plot_em_vs_tokens_by_regime(df, args.out_dir)
-    plot_em_vs_tokens_by_style(df, args.out_dir)
 
 
 if __name__ == "__main__":
