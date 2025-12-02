@@ -191,9 +191,9 @@ def plot_em_vs_length_bins(
             label=regime,
         )
 
-    ax.set_xlabel("Output length (tokens_out) bin midpoint")
+    ax.set_xlabel("Output Length (Tokens)")
     ax.set_ylabel("Exact Match (EM)")
-    ax.set_title("EM vs output length bin (averaged over models)")
+    ax.set_title("EM vs Output Length Bin (Model Averaged)")
     ax.set_ylim(0.0, 1.0)
     ax.legend(title="Regime", fontsize="small")
 
@@ -265,9 +265,9 @@ def plot_length_distributions_correct_incorrect(
                 label="incorrect",
             )
 
-        ax.set_xlabel("Output length (tokens_out)")
+        ax.set_xlabel("Output Length (Tokens)")
         ax.set_ylabel("Density")
-        ax.set_title(f"Length distribution for correct vs incorrect ({regime})")
+        ax.set_title(f"Length Distribution for Correct vs Incorrect ({regime})")
         ax.legend(fontsize="small")
 
         _ensure_out_dir(out_dir)
