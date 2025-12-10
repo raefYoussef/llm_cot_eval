@@ -1,0 +1,576 @@
+\documentclass[conference]{IEEEtran}
+
+\IEEEoverridecommandlockouts
+
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage{xcolor}
+
+\usepackage{listings}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  breakatwhitespace=false,
+  columns=fullflexible,
+  keepspaces=true,
+}
+
+\begin{document}
+
+\title{LLM Chain-of-Thought Evaluation}
+
+\author{
+\IEEEauthorblockN{Raef Youssef}
+\IEEEauthorblockA{
+EN.705.743 Training ChatGPT from Scratch \\
+Johns Hopkins University \\
+ryousse4@jh.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+Chain-of-Thought (CoT) reasoning has become a standard technique for improving large language models (LLMs) on multi-step problems, especially math word problems. However, most evaluations focus on raw accuracy and largely ignore deployment-oriented metrics such as token efficiency, latency, truncation, and calibration. This report presents a controlled empirical study of CoT training and prompting on the GSM8K dataset using three open 7--8B models (Qwen2.5-7B, Mistral-7B, and LLaMA-3-8B). We compare supervised direct-answer training, supervised CoT variants, and prompt-only CoT (hints and few-shot exemplars) under a fixed 2M-token fine-tuning budget. Supervised CoT substantially improves exact match accuracy over direct answers (from about 20\% to 65\%) but increases generation cost and latency by roughly an order of magnitude, without improving probability calibration. Prompt-only CoT is even more expensive and badly calibrated, and its effectiveness is highly model-dependent. We further analyze how answer accuracy varies with explanation length and identify a ``sweet spot'' around 30--100 tokens. We conclude with practical recommendations on when to use different CoT regimes under compute and latency constraints.
+\end{abstract}
+
+\section{Introduction}
+
+Chain-of-Thought (CoT) prompting encourages large language models (LLMs) to explicitly generate intermediate reasoning steps before producing a final answer~\cite{wei2022chainofthought}. On benchmarks such as GSM8K~\cite{cobbe2021gsm8k}, CoT can dramatically improve accuracy over models that directly predict the answer. As a result, CoT has quickly become a default setting for evaluation and deployment of reasoning-heavy LLM applications.
+
+Despite its popularity, CoT introduces practical concerns. Generating long rationales increases inference cost and latency, and can cause truncation when a decoding limit is reached. Moreover, CoT training may change the calibration properties of the model: it is not obvious whether models that ``think out loud'' are better calibrated or simply more confident in both correct and incorrect answers~\cite{kadavath2022language}.
+
+In this report I study three questions in a unified experimental setting on GSM8K:
+\begin{itemize}
+    \item How does \emph{supervised CoT training} compare to \emph{supervised direct-answer} training in terms of accuracy, efficiency, latency, and calibration?
+    \item Can \emph{prompt-only CoT} (few-shot CoT or hints) match supervised CoT without any CoT finetuning?
+    \item How does CoT \emph{length} relate to accuracy, and is ``more reasoning'' always better?
+\end{itemize}
+
+To answer these questions, I fine-tune three open 7--8B models (Qwen2.5-7B, Mistral-7B, and LLaMA-3-8B) on GSM8K under a fixed 2M-token training budget using low-rank adaptation (LoRA)~\cite{hu2021lora}. I evaluate five regimes:
+\begin{enumerate}
+    \item Direct answer (DA) supervision.
+    \item Supervised CoT with unweighted loss (SCoT).
+    \item Supervised CoT with weighted loss (answer vs rationale) (SCoT-W).
+    \item Prompt-only CoT with short hint to reason (Hint).
+    \item Prompt-only CoT with few-shot CoT exemplars (Few-shot).
+\end{enumerate}
+All models are decoded greedily with a fixed maximum of 256 new tokens, and I measure exact match accuracy, token usage, latency, truncation rate, and calibration (expected calibration error).
+
+\textbf{Summary of findings.} First, supervised CoT consistently dominates direct answers on GSM8K, raising accuracy from about 20\% to about 65\% across models. Second, these gains come at substantial cost: SCoT increases average output length by roughly 16$\times$ (from $\approx$7 to $\approx$113 tokens) and average latency by 16$\times$ (from $\approx$0.24\,s to $\approx$3.8\,s), while providing lower efficiency measured as EM per 1000 generated tokens. Third, prompt-only CoT is unstable and model-dependent: hints can be very beneficial for Qwen2.5-7B but harmful for LLaMA-3-8B, and both hint and few-shot regimes exhibit high truncation and very poor calibration. Finally, accuracy as a function of CoT length exhibits a sweet spot around 30--100 tokens; very long chains correlate with lower accuracy and frequent truncation.
+
+Overall, supervised CoT is the only regime that reliably outperforms direct answers in my setting, but it does not make the model more trustworthy in a probabilistic sense. These observations suggest that using CoT in production requires careful trade-offs between accuracy, cost, and calibration.
+
+\section{Background and Related Work}
+
+\subsection{Chain-of-Thought Prompting}
+
+Chain-of-Thought prompting was introduced by Wei et al.~\cite{wei2022chainofthought}, who showed that providing reasoned demonstrations (e.g., ``first compute \dots, then \dots, therefore the answer is \dots'') dramatically improves performance of large models on arithmetic word problems, commonsense reasoning, and symbolic tasks. For GSM8K in particular, CoT can more than double accuracy compared to direct-answer prompting.
+
+Subsequent work has explored variants of CoT, including self-consistency~\cite{wang2022selfconsistency} and least-to-most prompting~\cite{zhou2022leasttomost}. Many of these studies primarily report accuracy improvements. In contrast, this report emphasizes deployment-related dimensions, token efficiency, latency, truncation, and calibration, within a single, controlled setup.
+
+\subsection{Calibration and Efficiency of LLMs}
+
+Calibration measures how well predicted probabilities match empirical correctness. Kadavath et al.~\cite{kadavath2022language} show that large language models can be reasonably well-calibrated when queried appropriately, but calibration can degrade under different objectives or formats. For LLMs with CoT, it is natural to ask whether reasoning traces help or hurt trustworthiness.
+
+At the same time, CoT and other reasoning techniques are known to increase output length, which affects both compute cost and user-facing latency. A careful comparison of CoT regimes thus requires analyzing not just accuracy, but also how much text the model needs to generate, how long it takes, and whether the resulting confidence scores are meaningful.
+
+\section{Experimental Setup}
+
+\subsection{Task and Dataset}
+
+I evaluate all models on the GSM8K benchmark~\cite{cobbe2021gsm8k}, a dataset of grade-school math word problems with short numeric answers. Each example consists of:
+\begin{itemize}
+    \item A problem statement (question).
+    \item A free-form natural-language solution that describes the reasoning.
+    \item A final numeric answer.
+\end{itemize}
+
+The original GSM8K release provides a train/test split with 7{,}473 training and 1{,}319 test examples. I further split the training set into train and development portions:
+\begin{itemize}
+    \item Train: 6{,}726 examples.
+    \item Dev: 747 examples (held out from the original train split).
+    \item Test: 1{,}319 examples (original GSM8K test).
+\end{itemize}
+
+From the provided solution text I extract:
+\begin{itemize}
+    \item The problem statement $x$.
+    \item A reasoning string $r$ (the solution explanation).
+    \item The final numeric answer $y$.
+\end{itemize}
+An example GSM8K item after preprocessing is:
+
+\begin{quote}
+\textbf{Question:} Natalia sold clips to 48 of her friends in April, and then she sold half as many clips in May. How many clips did Natalia sell altogether in April and May?
+
+\textbf{Reasoning:} Natalia sold 48/2 = 24 clips in May. Natalia sold 48+24 = 72 clips altogether in April and May.
+
+\textbf{Answer:} 72
+\end{quote}
+
+\subsection{Base Models}
+
+I experiment with three open-source 7--8B models:
+
+\begin{itemize}
+    \item \textbf{Qwen2.5-7B}~\cite{qwen25techreport}.
+    \item \textbf{Mistral-7B-v0.3}~\cite{mistral7bmodelcard}.
+    \item \textbf{LLaMA-3-8B}~\cite{llama3github}.
+\end{itemize}
+
+For each base model, I train a separate LoRA adapter~\cite{hu2021lora} for each regime described below, using a fixed budget of 2M training tokens. Because CoT traces are longer than direct answers, CoT regimes see fewer gradient steps than direct-answer regimes under this budget.
+
+All experiments are run on a single NVIDIA A6000 GPU.
+
+\subsection{Training Regimes}
+
+I compare five regimes, which differ in supervision and prompting.
+
+\paragraph{Direct Answer (DA)}
+The model is trained to predict only the final numeric answer $y$ given the problem statement $x$. During training the target sequence contains no reasoning steps. At inference time, the prompt instructs the model to directly provide the final answer.
+
+\paragraph{Supervised CoT (SCoT)}
+The model is trained to output the full reasoning $r$ followed by the final answer $y$. The loss is applied uniformly over all tokens in $(r, y)$ (unweighted version). Intuitively, the model learns to imitate the GSM8K solution style.
+
+\paragraph{Supervised CoT with Weighting (SCoT-W)}
+This regime is identical to SCoT but uses a weighted loss that up-weights the final answer over the rationale. In practice, SCoT-W achieves very similar performance to SCoT with a small decrease in exact match accuracy.
+
+\paragraph{Prompt-only Hint}
+The base model is not fine-tuned on CoT traces. Instead, at inference time I prepend a short hint to the problem (e.g., ``Let's solve this step by step.'') and ask the model to reason before giving the final answer. The model remains otherwise unchanged.
+
+\paragraph{Prompt-only Few-shot}
+Again, the base model is not fine-tuned on CoT. The prompt contains several few-shot CoT exemplars (problem, reasoning, answer), followed by a new problem to solve. This aims to induce CoT behavior purely through in-context learning. 
+
+The literal prompt templates for DA, SCoT, Hint, and Few-shot are provided in Appendix~\ref{app:prompts}.
+
+\subsection{Optimization and Hyperparameters}
+
+All finetuned models use LoRA with rank-16 adapters applied to attention and feed-forward layers.
+
+\begin{itemize}
+    \item Optimizer: AdamW.
+    \item Learning rate schedule: 1e-4 with cosine annealing.
+    \item Batch size and gradient accumulation: (32, 1) or (16, 2).
+\end{itemize}
+
+Training proceeds until 2M tokens have been consumed, which leads to more gradient steps for DA than for CoT regimes since DA outputs are shorter.
+
+\subsection{Decoding and Answer Extraction}
+
+All models are decoded greedily with a maximum of 256 new tokens. Prompts in CoT regimes include a ``Final Answer:'' anchor near the end, and in SCoT regimes the model is trained to output this anchor followed by the numeric answer. At evaluation time I extract the substring after ``Final Answer:'' and normalize it to a numeric form before computing exact match.
+
+In some cases, especially under prompt-only CoT, the model ignores the anchor or produces additional text after the answer. These cases are treated as incorrect if the normalized answer does not match the ground truth.
+
+If the model hits the 256-token limit without producing an end-of-sequence token, I mark the output as \emph{truncated}.
+
+\subsection{Metrics}
+
+I evaluate each regime and model using the following metrics on the GSM8K test set.
+
+\paragraph{Exact Match (EM)}
+Fraction of examples where the normalized predicted answer equals the gold numeric answer.
+
+\paragraph{Token Efficiency}
+Average number of generated output tokens $\text{avg\_tokens\_out}$, and exact match per 1000 generated tokens:
+\[
+\text{EM/1k} = \frac{\text{EM} \times N}{\text{total generated tokens}} \times 1000,
+\]
+where $N$ is the number of examples.
+
+\paragraph{Latency and Truncation}
+Average wall-clock latency per example in milliseconds ($\text{avg\_latency\_ms}$) and truncation rate (fraction of examples that hit the 256-token limit without emitting EOS).
+
+\paragraph{Answer Confidence}
+For each example, I compute an answer confidence as the geometric mean token probability over the answer span:
+\begin{itemize}
+    \item Let $g$ be the generated continuation tokens after the prompt, and let $g_{\text{FA}}$ be the position where the ``Final Answer:'' anchor first appears.
+    \item Using the per-token scores returned by the decoder, I compute log-probabilities for each token in $g$.
+    \item From the end of the anchor to the first EOS or the end of $g$, I take the sequence of log-probabilities $(\ell_1, \dots, \ell_T)$ and define
+    \[
+        \text{conf} = \exp\!\left(\frac{1}{T} \sum_{t=1}^T \ell_t\right).
+    \]
+\end{itemize}
+If the anchor is not found or there are no answer tokens, confidence is left undefined for that example. Mean answer confidence is then computed as the empirical mean of $\text{conf}$ over all examples where it is defined.
+
+\paragraph{Calibration (ECE)}
+Using the per-example answer confidences and correctness labels, I compute expected calibration error (ECE) as follows:
+\begin{itemize}
+    \item Clamp each confidence to $[0,1]$.
+    \item Partition the interval into 10 equal-width bins: $[0,0.1], (0.1,0.2], \dots, (0.9,1.0]$.
+    \item For each non-empty bin $b$, compute the mean confidence $\hat{c}_b$, empirical accuracy $\hat{a}_b$, and the fraction of examples $\hat{w}_b$.
+    \item ECE is the weighted average
+    \[
+        \text{ECE} = \sum_{b} \hat{w}_b \, \big|\hat{a}_b - \hat{c}_b\big|.
+    \]
+\end{itemize}
+ECE is computed only over examples where confidence is defined.
+
+\section{Results}
+
+\subsection{Accuracy}
+
+Table~\ref{tab:accuracy} reports exact match (EM) on the GSM8K test set for each regime and model.
+
+\begin{table}[t]
+    \centering
+    \caption{Exact match (EM, \%) on the GSM8K test set by regime and base model.}
+    \label{tab:accuracy}
+    \begin{tabular}{lccc}
+        \toprule
+        Regime & LLaMA-3-8B & Mistral-7B & Qwen2.5-7B \\
+        \midrule
+        DA      & 21.8 & 17.4 & 19.3 \\
+        Few-shot & 6.7 & 32.3 & 20.5 \\
+        Hint    & 3.7 & 23.6 & 54.8 \\
+        SCoT    & 62.6 & 54.8 & 76.5 \\
+        SCoT-W  & 61.9 & 54.5 & 76.0 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Supervised CoT (SCoT and SCoT-W) dominates direct-answer training across all three base models, improving EM by roughly 40--55 absolute points. The unweighted variant (SCoT) has a small but consistent advantage over SCoT-W (about 0.4 absolute EM on average).
+
+Prompt-only CoT is highly model-dependent. For Qwen2.5-7B, the Hint regime reaches 54.8\% EM, approaching the performance of supervised CoT. In contrast, Hint and Few-shot hurt LLaMA-3-8B, with EM dropping to 3.7\% and 6.7\% respectively. Mistral-7B lies between these extremes: Few-shot and Hint improve over DA but remain far below supervised CoT.
+
+On average across models, supervised CoT is the only regime that reliably and substantially outperforms direct-answer training on GSM8K.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{plots/em_by_regime_model_avg.png}
+    \caption{Exact match (EM) by regime and model. Bars show per-model EM and their average for each regime.}
+    \label{fig:em-by-regime}
+\end{figure}
+
+\subsection{Token Efficiency and Latency}
+
+Table~\ref{tab:efficiency} summarizes average output length, latency, truncation, and EM per 1000 generated tokens, averaged across the three base models.
+
+\begin{table}[t]
+    \centering
+    \caption{Average output length, latency, truncation, and EM per 1000 generated tokens, averaged over models.}
+    \label{tab:efficiency}
+    \begin{tabular}{lrrrr}
+        \toprule
+        Regime & Tokens & Latency & Trunc. & EM/1k \\
+               & out    & (ms)    & (\%)   &       \\
+        \midrule
+        DA      & 7.0   & 239   & 0.0  & 28.4 \\
+        Few-shot & 223.2 & 5915 & 59.1 & 1.0 \\
+        Hint    & 203.7 & 5337 & 45.3 & 1.4 \\
+        SCoT    & 113.3 & 3758 & 2.0  & 5.8 \\
+        SCoT-W  & 113.5 & 3754 & 1.9  & 5.7 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Direct-answer models are extremely token-efficient: they generate around 7 tokens per example and achieve about 28 EM per 1000 generated tokens. Supervised CoT regimes generate roughly 16 times more tokens and have lower EM per 1000 tokens, despite much higher raw EM. Prompt-only CoT regimes are the least efficient: they generate over 200 tokens on average, incur high truncation rates (45--60\%), and achieve less than 2 EM per 1000 tokens.
+
+Latency follows the same pattern as length. Direct-answer models respond in $\approx$0.24\,s on average, whereas supervised CoT models take $\approx$3.8\,s and prompt-only regimes take 5--6\,s. In scenarios where latency and throughput are critical, these differences may outweigh the accuracy gains from CoT.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{plots/efficiency_by_regime_model_avg.png}
+    \caption{Efficiency (EM per 1000 generated tokens) by regime and model.}
+    \label{fig:efficiency-by-regime}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{plots/tokens_out_by_regime_model_avg.png}
+    \caption{Average generated output length by regime and model.}
+    \label{fig:length-by-regime}
+\end{figure}
+
+\subsection{Truncation and Failure Modes}
+
+Prompt-only CoT often hits the 256-token decoding limit, with truncation rates above 45\% on average. Many truncated outputs end mid-reasoning and never reach the ``Final Answer:'' anchor, leading to incorrect answers.
+
+Supervised CoT is much more controlled: although outputs are long, truncation rates remain around 2\%. This suggests that training on CoT traces helps the model learn when to stop after providing a final answer, even with long rationales.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{plots/truncation_by_regime_model_avg.png}
+    \caption{Truncation rate by regime and model.}
+    \label{fig:truncation-by-regime}
+\end{figure}
+
+\subsection{Calibration}
+
+Table~\ref{tab:calibration} summarizes calibration metrics averaged over models. I report average confidence (mean answer confidence) and ECE.
+
+\begin{table}[t]
+    \centering
+    \caption{Calibration metrics averaged over models: mean answer confidence and expected calibration error (ECE).}
+    \label{tab:calibration}
+    \begin{tabular}{lrr}
+        \toprule
+        Regime & Mean Conf. & ECE \\
+        \midrule
+        DA      & 0.52 & 0.33 \\
+        Few-shot & 0.87 & 0.78 \\
+        Hint    & 0.93 & 0.68 \\
+        SCoT    & 0.99 & 0.34 \\
+        SCoT-W  & 0.99 & 0.34 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Supervised CoT regimes dramatically increase confidence to nearly 1.0, but ECE remains similar to DA, indicating that they are not substantially better calibrated. In other words, SCoT models are more often correct, but they are also almost always highly confident, including when they are wrong.
+
+Prompt-only CoT regimes are both less accurate and badly calibrated: confidence remains high ($\approx$0.9) while accuracy is relatively low, leading to large ECE values ($\approx$0.7--0.8). In practical terms, these models are often ``wrong and sure,'' which is problematic in safety-critical settings.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{plots/ece_by_regime_model_avg.png}
+    \caption{ECE by regime and model (lower is better).}
+    \label{fig:ece-by-regime}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{plots/em_vs_mean_conf.png}
+    \caption{EM vs mean answer confidence by regime and model. Prompt-only CoT regimes are overconfident yet less accurate.}
+    \label{fig:em-vs-conf}
+\end{figure}
+
+\subsection{Accuracy as a Function of CoT Length}
+
+Using the length-binned EM statistics from \texttt{length\_bins\_em.csv}, I analyze how accuracy varies with the length of the generated reasoning. For both SCoT and SCoT-W, EM is highest for lengths between roughly 32 and 80 tokens, with a peak around 48--64 tokens where EM exceeds 80\%. Accuracy remains strong up to about 100 tokens but declines for very long explanations, which are more likely to be truncated or to contain off-track reasoning.
+
+Prompt-only CoT regimes show a similar pattern but with lower overall EM. Very short explanations (e.g., $< 16$ tokens) rarely occur and tend to perform poorly, while excessively long explanations (e.g., $> 160$ tokens) exhibit lower accuracy and higher truncation rates.
+
+These results suggest that ``more thinking'' is not always better: there is a productive range of explanation lengths, and controlling CoT length is an important aspect of using CoT effectively.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{plots/em_vs_length_bins.png}
+    \caption{Exact match (EM) vs output-length bins, averaged over models. CoT regimes have a sweet spot around 30--100 tokens.}
+    \label{fig:em-vs-length}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{plots/length_dist_correct_incorrect_scot.png}
+    \caption{Output length distribution for correct vs.\ incorrect answers under the SCoT regime. Correct predictions cluster around 60--100 tokens, while incorrect ones are more spread out and skew longer.}
+    \label{fig:length_dist_correct_incorrect_scot}
+\end{figure}
+
+\section{Discussion}
+
+\subsection{Choosing Between Regimes}
+
+The results highlight different operating points:
+
+\begin{itemize}
+    \item \textbf{Direct Answer (DA).}
+    Best when token budget and latency are critical and moderate accuracy is acceptable. DA is highly efficient and well-suited to low-stakes or high-throughput applications.
+
+    \item \textbf{Supervised CoT (SCoT / SCoT-W).}
+    Best when accuracy is the main priority and increased cost is acceptable. SCoT provides large EM gains but at the cost of substantially longer outputs and higher latency. Calibration remains imperfect, so additional measures (e.g., abstention or verifiers) may still be needed.
+
+    \item \textbf{Prompt-only CoT (Hint / Few-shot).}
+    Viable when fine-tuning is not possible; however, performance is unstable across models and often leads to high truncation and poor calibration. Careful prompt engineering and explicit length control are necessary for reliable gains.
+\end{itemize}
+
+\subsection{Implications for Deployment}
+
+For real-world use, these findings suggest:
+\begin{itemize}
+    \item CoT should be coupled with mechanisms for controlling length (e.g., instructing the model to be concise, adjusting max tokens, or using early stopping heuristics).
+    \item Improved calibration techniques (temperature scaling, post-hoc calibration, or verifier-based confidence) are needed even for CoT-trained models.
+    \item Combining CoT with abstention policies, where the model refuses to answer when signals such as truncation or unusually long chains occur, may help manage risk.
+\end{itemize}
+
+\subsection{Limitations}
+
+This study has several limitations:
+\begin{itemize}
+    \item It focuses on a single dataset (GSM8K) with short numeric answers; generalization to other reasoning domains (e.g., commonsense, multi-hop QA, programming) is not evaluated.
+    \item Only 7--8B models are considered; larger models may exhibit different trade-offs between CoT and direct answers.
+    \item The decoding strategy is fixed (greedy with 256 tokens), and prompt-only CoT prompts are not aggressively tuned for length control.
+    \item Training details such as optimizer and learning rate, while standard, are not exhaustively explored.
+\end{itemize}
+
+\section{Conclusion and Future Work}
+
+I presented a controlled evaluation of chain-of-thought training and prompting on GSM8K using three open 7--8B models. Supervised CoT yields substantial accuracy gains over direct-answer training but increases token usage and latency and does not improve calibration. Prompt-only CoT is highly model-dependent, often inefficient, and badly calibrated.
+
+Future work could explore:
+\begin{itemize}
+    \item More sophisticated prompt designs and stopping rules for prompt-only CoT.
+    \item Larger models and additional datasets to test the robustness of these findings.
+    \item Techniques for improving calibration in CoT-trained models, including post-hoc calibration and verifier-based selective prediction.
+\end{itemize}
+
+\appendices
+\section{Prompt Templates}
+\label{app:prompts}
+
+All regimes share the same system message:
+
+\begin{lstlisting}[language={},caption={Shared system message},label={lst:system}]
+<|im_start|>system
+You are a careful math tutor.
+<|im_end|>
+\end{lstlisting}
+
+\subsection{Direct Answer (DA)}
+
+For Direct Answer, the user only sees the problem, and the model is trained
+to output just the final numeric answer.
+
+\paragraph{System and user messages.}
+
+\begin{lstlisting}[language={},caption={DA prompt},label={lst:da-prompt}]
+<|im_start|>system
+You are a careful math tutor.
+<|im_end|>
+<|im_start|>user
+Janet's ducks lay 16 eggs per day. She eats three for breakfast
+every morning and bakes muffins for her friends every day with four.
+She sells the remainder at the farmers' market daily for $2 per
+fresh duck egg. How much in dollars does she make every day at the
+farmers' market?
+<|im_end|>
+<|im_start|>assistant
+\end{lstlisting}
+
+\paragraph{Example model output.}
+
+\begin{lstlisting}[language={},caption={DA output},label={lst:da-output}]
+Final Answer: 18
+\end{lstlisting}
+
+\subsection{Supervised CoT (SCoT / SCoT-W)}
+
+SCoT and SCoT-W use the same prompt format as DA, but the target includes a
+full reasoning trace, followed by an explicit final answer line. An `EOR`
+marker denotes the end of the rationale in the training data.
+
+\paragraph{System and user messages.}
+
+\begin{lstlisting}[language={},caption={SCoT prompt},label={lst:scot-prompt}]
+<|im_start|>system
+You are a careful math tutor.
+<|im_end|>
+<|im_start|>user
+Janet's ducks lay 16 eggs per day. She eats three for breakfast
+every morning and bakes muffins for her friends every day with four.
+She sells the remainder at the farmers' market daily for $2 per
+fresh duck egg. How much in dollars does she make every day at the
+farmers' market?
+<|im_end|>
+<|im_start|>assistant
+\end{lstlisting}
+
+\paragraph{Example model output (training target).}
+
+\begin{lstlisting}[language={},caption={SCoT output},label={lst:scot-output}]
+Janet sells 16 - 3 - 4 = <<16-3-4=9>>9 eggs at the market.
+She makes 9 * 2 = $<<9*2=18>>18 per day at the market.
+EOR
+Final Answer: 18
+\end{lstlisting}
+
+\subsection{Prompt-only Hint}
+
+In the Hint regime, the base model is not finetuned on CoT. The hint is
+included as part of the user message.
+
+\paragraph{System and user messages.}
+
+\begin{lstlisting}[language={},caption={Hint prompt},label={lst:hint-prompt}]
+<|im_start|>system
+You are a careful math tutor.
+<|im_end|>
+<|im_start|>user
+Janet's ducks lay 16 eggs per day. She eats three for breakfast
+every morning and bakes muffins for her friends every day with four.
+She sells the remainder at the farmers' market daily for $2 per
+fresh duck egg. How much in dollars does she make every day at the
+farmers' market?
+
+Show your reasoning, then end with a line
+`Final Answer: <numeric answer>`.
+<|im_end|>
+<|im_start|>assistant
+\end{lstlisting}
+
+\paragraph{Example model output.}
+
+\begin{lstlisting}[language={},caption={Hint output (excerpt)},label={lst:hint-output}]
+Janet's ducks lay 16 eggs per day. She eats 3 for breakfast every
+morning and bakes muffins with 4 eggs every day. So, she uses a
+total of 3 + 4 = 7 eggs per day.
+
+The number of eggs she has left to sell at the farmers' market is
+16 - 7 = 9 eggs per day.
+
+She sells each egg for $2, so she makes 9 * $2 = $18 every day at
+the farmers' market.
+
+Final Answer: $18
+\end{lstlisting}
+
+\subsection{Prompt-only Few-shot}
+
+In the Few-shot regime, the user message contains several CoT exemplars,
+each ending with `EOR` and a `Final Answer:` line, followed by a new
+question.
+
+\paragraph{System and user messages.}
+
+\begin{lstlisting}[language={},caption={Few-shot prompt},label={lst:fewshot-prompt}]
+<|im_start|>system
+You are a careful math tutor.
+<|im_end|>
+<|im_start|>user
+Q: If Alice has 3 apples and buys 2 more, how many?
+Start with 3. Buying 2 adds up: 3+2=5.
+EOR
+Final Answer: 5
+
+Q: A pen costs $3. 4 pens cost?
+Each pen is $3. 4 pens cost 4*3=$12.
+EOR
+Final Answer: 12
+
+Q: Tom read 6 pages Mon and 9 Tue. Total?
+Add pages: 6+9=15.
+EOR
+Final Answer: 15
+
+Q: Janet's ducks lay 16 eggs per day. She eats three for breakfast
+every morning and bakes muffins for her friends every day with four.
+She sells the remainder at the farmers' market daily for $2 per
+fresh duck egg. How much in dollars does she make every day at the
+farmers' market?
+<|im_end|>
+<|im_start|>assistant
+\end{lstlisting}
+
+\paragraph{Example model output (truncated in this run).}
+
+\begin{lstlisting}[language={},caption={Few-shot output (excerpt)},label={lst:fewshot-output}]
+First, let's find out how many eggs Janet has left after eating and
+baking. She eats 3 eggs and bakes with 4 eggs, so she uses 3+4=7
+eggs per day.
+Now, let's find out how many eggs she has left to sell: 16 (total
+eggs) - 7 (used eggs) = 9 eggs.
+Finally, let's calculate how much she makes at the farmers' market:
+9 eggs * $2 per egg = $18.
+EOR
+Final Answer: 18
+
+Q: A farmer has 10 rows of corn stalks. Each row has 9 corn stalks.
+...
+\end{lstlisting}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
