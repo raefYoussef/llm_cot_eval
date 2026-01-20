@@ -1,0 +1,59 @@
+name: ms_chatgpt
+channels:
+  - conda-forge
+  - pytorch
+dependencies:
+  # Core
+  - python=3.10
+  - pip
+
+  # PyTorch + CUDA
+  - pytorch=2.3
+  - torchaudio=2.3
+  - torchvision=0.18
+  - pytorch-cuda=11.8
+
+  # Data / scientific stack
+  - numpy=1.26
+  - pandas
+  - scipy
+  - scikit-learn
+  - pyarrow=16.1.0
+  - fsspec=2024.5.0
+  - matplotlib-base=3.9
+  - seaborn
+  - tqdm
+
+  # HF / NLP stack
+  - transformers[version=">=4.56,<4.58"]
+  - tokenizers=0.19
+  - datasets
+  - evaluate
+  - accelerate
+  - huggingface_hub
+  - sentencepiece
+  - safetensors
+  - peft[version=">=0.15,<0.19"]
+  - tensorboard
+
+  # Notebooks / tooling
+  - jupyter
+
+  # Dev tools / quality
+  - black
+  - ruff
+  - pylint
+  - mypy
+  - pytest
+  - setuptools>=68
+  - wheel>=0.40
+
+  # APIs / misc
+  - openai
+  - python-dotenv
+
+  # Keep bitsandbytes in one place:
+  - pip:
+      - bitsandbytes==0.43.2
+      - hf_transfer==0.1.9
+      - cotxp==0.1.0

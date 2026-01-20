@@ -1,0 +1,52 @@
+name: ms_chatgpt
+channels:
+  - conda-forge
+  - pytorch
+  - defaults
+channel_priority: strict
+
+dependencies:
+  - python=3.10
+
+  # PyTorch 2.3 (Metal/MPS backend)
+  - pytorch=2.3.*
+  - torchvision=0.18.*
+  - torchaudio=2.3.*
+
+  # Sci/DS stack
+  - jupyter
+  - matplotlib
+  - numpy
+  - pandas
+  - scikit-learn
+  - seaborn
+  - pytest
+  - pyarrow=16.1.0
+  - fsspec=2024.5.0
+  - scipy
+  - tqdm
+
+  # NLP stack
+  - transformers>=4.44
+  - datasets>=2.21.0
+  - tokenizers>=0.19
+  - sentencepiece
+  - safetensors
+  - accelerate        # HF launcher / config
+  - evaluate
+  - huggingface_hub
+  - tensorboard
+  - openai
+
+  # Misc
+  - python-dotenv
+  - pip
+  - pip:
+      # LoRA/QLoRA adapters + TRL trainer 
+      - peft>=0.12
+      - trl>=0.9
+      # Optional: quick local experiments
+      - mlx
+      - mlx-lm
+      # Optional: faster HF downloads (enable with env HF_HUB_ENABLE_HF_TRANSFER=1)
+      - hf_transfer
